@@ -125,8 +125,7 @@ fn a_store_leaves_no_temporary_file_behind() {
     assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
 }
 
-/// Replacing an existing cache works on every platform, including Windows,
-/// where `std::fs::rename` refuses to replace an existing target.
+/// Replacing an existing cache must work, or every sync after the first fails.
 #[test]
 fn a_store_replaces_an_existing_cache() {
     let (_dir, file) = temp_cache();
@@ -150,7 +149,6 @@ fn a_store_replaces_an_existing_cache() {
 }
 
 /// A store is 0600 whatever the permissions of the file it replaces.
-#[cfg(unix)]
 #[test]
 fn a_store_does_not_inherit_a_loose_permission_mode() {
     use std::os::unix::fs::PermissionsExt;
@@ -165,7 +163,6 @@ fn a_store_does_not_inherit_a_loose_permission_mode() {
 
 /// A symlink where the cache should be is replaced, not followed: the
 /// store must never write through it into a file elsewhere.
-#[cfg(unix)]
 #[test]
 fn a_store_never_writes_through_a_symlink() {
     let dir = TempDir::new().unwrap();
@@ -248,7 +245,6 @@ fn a_store_creates_missing_directories() {
     assert!(cache::load_at(&file).expect("loads").is_some());
 }
 
-#[cfg(unix)]
 #[test]
 fn the_cache_file_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;

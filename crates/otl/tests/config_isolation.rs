@@ -131,8 +131,8 @@ fn compile_against_otl(source: &str) -> Option<String> {
     // The rlib cargo just built for this test, newest first.
     let otl_rlib = rlib_candidates("libotl-").swap_remove(0);
 
-    // Type-checking is the question, and linking a binary fails on Windows
-    // (windows-sys import libraries are not on a hand-built rustc's path).
+    // `--emit=metadata`: type-checking is the question, and linking would
+    // make the probe depend on the link environment.
     let result = std::process::Command::new(rustc)
         .arg(&src)
         .arg("--edition=2021")

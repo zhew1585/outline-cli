@@ -57,18 +57,9 @@ pub(crate) fn open_with_timeout(path: &Path, timeout: Duration) -> Result<File, 
 
 /// Whether two metadata readings describe the same filesystem object, by
 /// device and inode. A swapped path may point at another regular file.
-///
-/// Windows has no stable equivalent in std, so there it always returns true
-/// and only the caller's type comparison remains.
-#[cfg(unix)]
 pub(crate) fn is_same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     left.dev() == right.dev() && left.ino() == right.ino()
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_same_file(_left: &std::fs::Metadata, _right: &std::fs::Metadata) -> bool {
-    true
 }
 
 #[cfg(test)]
@@ -90,7 +81,6 @@ mod tests {
         assert!(matches!(error, OpenError::Io(_)), "{error:?}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn gives_up_on_an_open_that_blocks() {
         let dir = tempfile::TempDir::new().expect("temp dir");
@@ -115,7 +105,6 @@ mod tests {
         let _writer = std::fs::OpenOptions::new().write(true).open(&fifo);
     }
 
-    #[cfg(unix)]
     #[test]
     fn identifies_the_same_file_by_device_and_inode() {
         let file = tempfile::NamedTempFile::new().expect("temp file");

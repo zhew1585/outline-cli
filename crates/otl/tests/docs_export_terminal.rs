@@ -109,7 +109,6 @@ async fn a_hostile_document_id_cannot_rewrite_the_terminal() {
     assert_eq!(parsed["failed"][0]["id"], json!(HOSTILE));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_leftover_filename_cannot_rewrite_the_terminal() {
     // A filename may contain any byte but NUL and `/`.
@@ -149,7 +148,6 @@ async fn a_hostile_leftover_filename_cannot_rewrite_the_terminal() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn our_own_leftover_in_a_hostile_directory_is_reported_scrubbed() {
     // A name of our exact shape cannot carry control bytes, but the
@@ -193,7 +191,6 @@ async fn our_own_leftover_in_a_hostile_directory_is_reported_scrubbed() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_in_a_diagnostic_cannot_carry_control_characters() {
     // The non-empty-directory message does not quote the path, so only the

@@ -316,28 +316,13 @@ impl EnvLayer {
     }
 }
 
-/// Whether environment variable names are case-insensitive on this platform.
-///
-/// On Windows the environment block keeps the spelling a variable was set
-/// with, so a scan over `std::env::vars` must compare case-insensitively.
-/// On POSIX, `outline_api_key_work` is a different variable and must not
-/// match.
-pub(super) const ENV_NAMES_ARE_CASE_INSENSITIVE: bool = cfg!(windows);
-
 /// The profile-key suffix of an environment variable name, or `None` when the
 /// name is not a per-profile API key variable.
 ///
-/// `case_insensitive` selects the platform rule (see
-/// `ENV_NAMES_ARE_CASE_INSENSITIVE`), as a parameter so both rules are
-/// testable everywhere. The suffix is upper-cased on that path so it matches
-/// what [`api_key_var_suffix`] derives from a profile name.
-pub fn profile_api_key_suffix(env_name: &str, case_insensitive: bool) -> Option<String> {
-    let suffix = if case_insensitive {
-        let upper = env_name.to_ascii_uppercase();
-        upper.strip_prefix(ENV_API_KEY_PREFIX)?.to_string()
-    } else {
-        env_name.strip_prefix(ENV_API_KEY_PREFIX)?.to_string()
-    };
+/// Names are case-sensitive: `outline_api_key_work` is a different variable
+/// and is not accepted.
+pub fn profile_api_key_suffix(env_name: &str) -> Option<String> {
+    let suffix = env_name.strip_prefix(ENV_API_KEY_PREFIX)?.to_string();
     (!suffix.is_empty()).then_some(suffix)
 }
 

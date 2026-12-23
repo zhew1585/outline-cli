@@ -68,18 +68,12 @@ fn isolated_otl(tag: &str) -> (PathBuf, PathBuf) {
 /// `fs::copy` can return before writeback ends and exec fails with
 /// `ETXTBSY`. The descriptor is read-only so a sibling's forked child cannot
 /// inherit a write handle.
-#[cfg(unix)]
 fn flush_to_disk(path: &Path) {
     let file = std::fs::File::open(path)
         .unwrap_or_else(|error| panic!("could not reopen {} to flush: {error}", path.display()));
     file.sync_all()
         .unwrap_or_else(|error| panic!("could not flush {}: {error}", path.display()));
 }
-
-/// No-op: `ETXTBSY` is POSIX, and `sync_all` on a read-only handle fails on
-/// Windows with "Access is denied".
-#[cfg(not(unix))]
-fn flush_to_disk(_path: &Path) {}
 
 /// A config directory that does not exist, so these tests never touch the
 /// developer's credential file and credentials come from the environment.

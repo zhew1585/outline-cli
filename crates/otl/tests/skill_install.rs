@@ -256,7 +256,6 @@ fn doctor_and_install_agree_about_a_foreign_document() {
 
 /// A symlink where this command creates its own directory is refused, but
 /// the skills root above it may be a symlink.
-#[cfg(unix)]
 #[test]
 fn a_symlinked_skill_directory_is_refused_but_a_symlinked_root_is_not() {
     let dir = tempfile::tempdir().unwrap();

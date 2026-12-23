@@ -4,25 +4,20 @@
 # Capture a gate's status before piping its output: `gate | tail -1 && echo
 # PASS` tests `tail`, which always succeeds.
 #
-# Usage: bash scripts/check-all.sh [--windows] [--linux]
-#   --windows  also cross-check for x86_64-pc-windows-msvc (needs the target)
+# Usage: bash scripts/check-all.sh [--linux]
 #   --linux    also run the suite on real Linux in docker (needs docker)
 #
-# Windows does not ship. `--windows` is the only local type-check of the
-# retained `#[cfg(windows)]` branches; CI runs it too (ci.yml
-# `windows-source-lint`). `--linux` runs the suite on Linux from a Mac; on a
-# Linux host it repeats the plain run.
+# `--linux` runs the suite on Linux from a Mac; on a Linux host it repeats
+# the plain run.
 set -uo pipefail
 
 # Without `|| exit`, a failed cd would run every gate in the wrong directory.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="$HOME/.cargo/bin:$PATH"
 
-WITH_WINDOWS=0
 WITH_LINUX=0
 for arg in "$@"; do
   case "$arg" in
-    --windows) WITH_WINDOWS=1 ;;
     --linux) WITH_LINUX=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -60,12 +55,6 @@ esac
 for target in $SIZE_TARGETS; do
   run "binary size (${target})" env BINARY_SIZE_TARGET="${target}" bash scripts/check-binary-size.sh
 done
-
-if [ "$WITH_WINDOWS" = 1 ]; then
-  # Not a platform promise: this lints retained cfg(windows) source only.
-  echo "windows source lint (cfg(windows) branches no shipped platform compiles):"
-  run "win-check.sh" bash scripts/win-check.sh
-fi
 
 if [ "$WITH_LINUX" = 1 ]; then
   echo "real linux (docker):"

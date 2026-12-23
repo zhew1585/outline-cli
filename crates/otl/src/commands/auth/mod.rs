@@ -137,7 +137,7 @@ JSON shape:
     credential_file_permissions    human-readable, e.g. \"0600\"
     credential_file_usable         false means a command would refuse
     credential_directory           path
-    credential_directory_mode      Unix mode, or null on Windows
+    credential_directory_mode      Unix mode, or null when unreadable
     credential_directory_problem   why it is unsound, or null
     resolution_error               why no credential resolved, or null
 

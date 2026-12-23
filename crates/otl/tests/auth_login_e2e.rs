@@ -82,7 +82,6 @@ async fn login_registers_dynamically_and_stores_a_usable_session() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn login_creates_the_credential_file_owner_only() {
     use std::os::unix::fs::PermissionsExt;

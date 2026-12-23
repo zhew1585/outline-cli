@@ -33,8 +33,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 # The spec cache's integrity hash and the PKCE S256 challenge.
 sha2 = { workspace = true }
-# Atomic cache writes: a random temp name in the target directory, 0600 on
-# Unix, and a persist() that also replaces the target on Windows.
+# Atomic cache writes: exclusive creation with a random name in the target
+# directory, and 0600 permissions.
 tempfile = { workspace = true }
 # Typed errors for the spec cache and credential/OAuth failures that map to
 # exit codes. anyhow stays the boundary type.
@@ -52,8 +52,6 @@ fs4 = { workspace = true }
 rpassword = { workspace = true }
 terminal_size = { workspace = true }
 unicode-normalization = { workspace = true }
-
-[target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
 
 [build-dependencies]

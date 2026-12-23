@@ -446,7 +446,6 @@ fn load_with_watchdog(file: &Path) -> Result<Option<cache::CachedIr>, cache::Cac
 
 /// A cache path that is not a regular file is never something this build
 /// wrote, and reading it can hang (FIFO) or never end (`/dev/zero`).
-#[cfg(unix)]
 #[test]
 fn a_cache_that_is_not_a_regular_file_is_refused_without_reading_it() {
     // A FIFO with no writer: `File::open` on it blocks indefinitely.

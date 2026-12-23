@@ -42,6 +42,10 @@ echo "release binary: ${BIN} (${SIZE_BYTES} bytes)"
 
 # Print mean, median, sd, min, max (ms) and run count. Only the mean is
 # gated; the median tells a regression from a contended runner.
+#
+# hyperfine 2 moved the wall-clock statistics to `summary.time_wall_clock`
+# and replaced the `times` list with `count`. Both layouts are read: brew
+# ships 2.x and apt 1.x.
 read_stats() {
     python3 - "$1" <<'PYEOF'
 import json
@@ -49,14 +53,20 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as handle:
     result = json.load(handle)["results"][0]
+if "summary" in result:
+    stats = result["summary"]["time_wall_clock"]
+    runs = stats["count"]
+else:
+    stats = result
+    runs = len(result["times"])
 scale = 1000
 print(
-    f"{result['mean'] * scale:.3f}",
-    f"{result['median'] * scale:.3f}",
-    f"{result['stddev'] * scale:.3f}",
-    f"{result['min'] * scale:.3f}",
-    f"{result['max'] * scale:.3f}",
-    len(result["times"]),
+    f"{stats['mean'] * scale:.3f}",
+    f"{stats['median'] * scale:.3f}",
+    f"{stats['stddev'] * scale:.3f}",
+    f"{stats['min'] * scale:.3f}",
+    f"{stats['max'] * scale:.3f}",
+    runs,
 )
 PYEOF
 }
@@ -74,7 +84,14 @@ for attempt in $(seq 1 "${ATTEMPTS}"); do
     fi
     # -N (no shell) avoids shell spawn overhead skewing sub-10ms measurements.
     hyperfine -N --warmup 10 --min-runs 50 --export-json "${RESULTS_JSON}" "${BIN} --help"
-    read -r MEAN_MS MEDIAN_MS STDDEV_MS MIN_MS MAX_MS RUNS <<<"$(read_stats "${RESULTS_JSON}")"
+    # Fail closed when the statistics cannot be read. An empty mean compares
+    # as 0 in awk, so without this an unparseable export passes the gate -
+    # which it did on macOS under hyperfine 2.
+    if ! STATS="$(read_stats "${RESULTS_JSON}")" || [ -z "${STATS}" ]; then
+        echo "error: could not read the benchmark statistics from hyperfine's JSON export ($(hyperfine --version))" >&2
+        exit 1
+    fi
+    read -r MEAN_MS MEDIAN_MS STDDEV_MS MIN_MS MAX_MS RUNS <<<"${STATS}"
 
     echo "otl --help startup (attempt ${attempt}/${ATTEMPTS}): mean ${MEAN_MS} ms, median ${MEDIAN_MS} ms, sd ${STDDEV_MS} ms, range ${MIN_MS}-${MAX_MS} ms over ${RUNS} runs (threshold: ${THRESHOLD_MS} ms on the mean)"
 

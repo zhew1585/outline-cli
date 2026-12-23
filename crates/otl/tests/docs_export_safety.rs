@@ -13,8 +13,6 @@ use std::collections::BTreeSet;
 use common::export::{row, server_with, tree, COLLECTION};
 use common::{blocking, otl_at};
 use predicates::prelude::*;
-// `json!` is only used by the Unix-gated tests.
-#[cfg_attr(not(unix), allow(unused_imports))]
 use serde_json::{json, Value};
 use wiremock::MockServer;
 
@@ -256,7 +254,6 @@ async fn a_write_that_cannot_be_placed_leaves_the_old_content_alone() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_symlink_at_the_destination_is_replaced_not_written_through() {
     // `rename` replaces the link itself, not the file it points at.
@@ -303,7 +300,6 @@ async fn a_symlink_at_the_destination_is_replaced_not_written_through() {
         .contains("body of a"));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_output_directory_that_is_a_symlink_is_refused() {
     use std::os::unix::fs::symlink;
@@ -331,7 +327,6 @@ async fn an_output_directory_that_is_a_symlink_is_refused() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_can_never_leave_an_empty_document_file() {
     // The observable half of `target`'s guarantee that a destination name is
@@ -395,10 +390,9 @@ async fn a_crash_can_never_leave_an_empty_document_file() {
         .contains("body of e"));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_successful_export_reports_itself_as_durable() {
-    // On Unix a directory can be flushed, so the happy path reports true.
+    // A directory can be flushed, so the happy path reports true.
     let server = server_with(vec![row("a", "Alpha", None), row("b", "Beta", Some("a"))]).await;
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("export");
@@ -420,35 +414,6 @@ async fn a_successful_export_reports_itself_as_durable() {
     assert_eq!(parsed["stray"], json!([]));
 }
 
-#[cfg(not(unix))]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_platform_that_cannot_flush_reports_unconfirmed_durability() {
-    // Why `durable` is a tri-state.
-    let server = server_with(vec![row("a", "Alpha", None)]).await;
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("export");
-    let uri = server.uri();
-    let target = out.clone();
-    let output = blocking(move || {
-        otl_at(&uri)
-            .args(["docs", "export", "--collection", COLLECTION, "--out"])
-            .arg(&target)
-            .output()
-            .unwrap()
-    })
-    .await;
-
-    assert_eq!(output.status.code(), Some(0));
-    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        parsed["durable"],
-        Value::Null,
-        "an unflushable platform must not report durable: true"
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("could not be confirmed"));
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_created_parent_that_cannot_be_flushed_is_reported() {
     // Fails if the parent-flush loop is deleted: a directory without read
@@ -499,7 +464,6 @@ async fn a_created_parent_that_cannot_be_flushed_is_reported() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relative_output_path_is_not_a_false_alarm() {
     // A bare relative path must not produce an empty flush target.
@@ -535,7 +499,6 @@ async fn a_relative_output_path_is_not_a_false_alarm() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_absolute_output_path_stays_clean_too() {
     let server = server_with(vec![row("a", "Alpha", None)]).await;
@@ -563,7 +526,6 @@ async fn an_absolute_output_path_stays_clean_too() {
     assert_eq!(tree(&out), BTreeSet::from(["Alpha.md".to_string()]));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leftover_temporary_file_explains_itself_on_the_next_run() {
     // A stray temp file is hidden, so `ls` shows an empty directory.

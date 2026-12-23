@@ -62,15 +62,9 @@ impl Opener {
     }
 
     /// The platform's URL opener.
-    ///
-    /// Windows uses `rundll32 url.dll,FileProtocolHandler`, not `cmd /c
-    /// start`: `cmd` re-parses its arguments, so `&` or `|` inside a URL
-    /// would become command separators.
     fn platform_default() -> Self {
         let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
             ("open", &[])
-        } else if cfg!(target_os = "windows") {
-            ("rundll32", &["url.dll,FileProtocolHandler"])
         } else {
             ("xdg-open", &[])
         };
@@ -164,13 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_default_avoids_the_shell() {
-        // Regression guard: `cmd /c start` would re-parse `&` in a URL.
-        let opener = Opener::platform_default();
-        assert_ne!(opener.program, OsString::from("cmd"));
-    }
-
-    #[test]
     fn a_missing_opener_is_an_error_not_a_panic() {
         let opener = Opener {
             program: OsString::from("otl-no-such-browser-9c7a"),
@@ -180,7 +167,6 @@ mod tests {
         assert_eq!(error.code, crate::exit::ExitCode::Failure);
     }
 
-    #[cfg(unix)]
     #[test]
     fn passes_the_url_as_a_single_argument() {
         // `sh -c 'test "$1" = <url>' --` succeeds only if the URL arrived

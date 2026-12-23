@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 /// The filesystem identity of a file or directory.
 ///
-/// A missing identity means "not available on this platform", never
-/// "different", and no guarantee may be reported from it.
+/// A missing identity means "could not be read", never "different", and no
+/// guarantee may be reported from it.
 ///
 /// Linux reuses a freed inode number immediately, so `(dev, ino)` is only
 /// trustworthy while the file is held open (see [`Dir::open`]). Change time
@@ -28,51 +28,15 @@ pub(super) fn identity_of_handle(file: &std::fs::File) -> Option<FileId> {
 }
 
 /// Open a directory so its inode stays allocated while we hold the handle.
-///
-/// Windows needs a backup-semantics flag the standard library does not
-/// expose, so there the pin keeps no handle; it has no identity to pin
-/// either (see [`identity_of`]).
-#[cfg(unix)]
 fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
-#[cfg(not(unix))]
-fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
-    let _ = path;
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "opening a directory handle needs an API the standard library does not expose here",
-    ))
-}
-
-/// Pull the identity out of metadata, where the platform has one.
+/// Pull the identity out of metadata.
 fn identity_of(metadata: &std::fs::Metadata) -> Option<FileId> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
 
-        Some((metadata.dev(), metadata.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows exposes a file index only through an unstable std API.
-        let _ = metadata;
-        None
-    }
-}
-
-/// Whether a directory's entries were actually flushed to disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Each variant is built on only one side of the `cfg` in `flush_directory`,
-// hence the per-target `allow`s.
-pub enum Durability {
-    /// The directory's entries were fsynced.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    Flushed,
-    /// This platform cannot flush a directory through the standard library.
-    #[cfg_attr(unix, allow(dead_code))]
-    Unconfirmed,
+    Some((metadata.dev(), metadata.ino()))
 }
 
 /// A directory of the output tree, pinned to the entry it named when it was
@@ -80,7 +44,7 @@ pub enum Durability {
 #[derive(Debug, Clone)]
 pub struct Dir {
     path: PathBuf,
-    /// Identity at open time, when the platform exposes one.
+    /// Identity at open time, if it could be read.
     id: Option<FileId>,
     /// The open directory, held so its inode, and so `id`, cannot be reused
     /// while the pin lives. Never read. `Arc` so every clone keeps it.
@@ -163,9 +127,8 @@ impl Dir {
     /// Flush this directory's entries to disk, re-verifying it first.
     ///
     /// A file's `sync_all` does not make its directory entry durable, so
-    /// the directory is flushed too. Returns [`Durability::Unconfirmed`]
-    /// where that is impossible.
-    pub fn sync(&self) -> Result<Durability, String> {
+    /// the directory is flushed too.
+    pub fn sync(&self) -> Result<(), String> {
         self.verify()?;
         flush_directory(&self.path)
     }
@@ -175,21 +138,10 @@ impl Dir {
 ///
 /// Also used for created ancestors, since a directory's name lives in its
 /// parent.
-pub fn flush_directory(path: &Path) -> Result<Durability, String> {
-    #[cfg(unix)]
-    {
-        std::fs::File::open(path)
-            .and_then(|dir| dir.sync_all())
-            .map(|()| Durability::Flushed)
-            .map_err(|error| format!("cannot flush the directory: {}", error.kind()))
-    }
-    #[cfg(not(unix))]
-    {
-        // No directory handle through the standard library: report the gap
-        // rather than claim success.
-        let _ = path;
-        Ok(Durability::Unconfirmed)
-    }
+pub fn flush_directory(path: &Path) -> Result<(), String> {
+    std::fs::File::open(path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| format!("cannot flush the directory: {}", error.kind()))
 }
 
 #[cfg(test)]
@@ -208,16 +160,13 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
 
-        if cfg!(unix) {
-            let error = target.verify().unwrap_err();
-            assert!(error.contains("replaced"), "{error}");
-        }
+        let error = target.verify().unwrap_err();
+        assert!(error.contains("replaced"), "{error}");
     }
 
     /// Why [`Dir`] keeps the directory open: without the held handle, Linux
     /// gives the recreated directory the pinned inode number.
     #[test]
-    #[cfg(unix)]
     fn a_pinned_directory_keeps_its_inode_from_being_reused() {
         let outer = tempfile::tempdir().unwrap();
         let path = outer.path().join("dir");
@@ -271,7 +220,6 @@ mod tests {
         assert!(Dir::open(path).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_child_directory_that_resolves_outside_the_root_is_refused() {
         use std::os::unix::fs::symlink;

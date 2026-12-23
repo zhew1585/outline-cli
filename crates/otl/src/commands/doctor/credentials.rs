@@ -15,23 +15,6 @@ use crate::exit::ExitCode;
 
 use super::report::{optional, Check, Status};
 
-/// How credentials are protected where there are no POSIX permission bits.
-///
-/// Stated on that platform even when no credential file exists yet. Never
-/// printed on Unix, where it would be false.
-pub const WINDOWS_PROTECTION_NOTE: &str =
-    "on Windows otl sets no permission bits: this platform has none. Protection \
-     relies entirely on the per-user ACL of your profile directory, so keep the \
-     credential directory inside your own user profile.";
-
-/// The platform note for the credential check, if this platform needs one.
-///
-/// A runtime `cfg!` rather than `#[cfg]`, so the note's text is testable on
-/// every platform.
-pub fn protection_note() -> Option<&'static str> {
-    cfg!(windows).then_some(WINDOWS_PROTECTION_NOTE)
-}
-
 /// The credential file: where it is, whether it may be used, and what it
 /// holds - never what is in it.
 pub fn check(store: &Result<CredentialStore, StoreError>) -> Check {
@@ -78,7 +61,6 @@ fn file_check(health: &CredentialHealth) -> Check {
         .fact("plaintext_key_in_environment", health.env_api_key)
         // Without the store-wide `usable:` line, for the same reason.
         .detailed(health.lines_without_verdict())
-        .detailed(protection_note().map(str::to_string))
 }
 
 /// Whether the credential file itself may be used. The directory around it
@@ -143,14 +125,6 @@ mod tests {
     use super::*;
     use crate::auth::credentials::CredentialFile;
     use crate::auth::secret_file::Permissions;
-
-    /// The platform note is present exactly where it is true.
-    #[test]
-    fn the_windows_note_appears_exactly_where_it_is_true() {
-        assert_eq!(protection_note().is_some(), cfg!(windows));
-        assert!(WINDOWS_PROTECTION_NOTE.contains("ACL"));
-        assert!(WINDOWS_PROTECTION_NOTE.contains("sets no permission bits"));
-    }
 
     /// A synthetic health report, for combinations awkward to arrange on a
     /// real filesystem.
@@ -270,22 +244,10 @@ mod tests {
             !rendered.contains("SECRET-9c7a"),
             "credential leaked: {rendered}"
         );
-        // The note about Windows ACLs, and nothing else, differs per
-        // platform; on Unix the mode is stated instead.
-        assert_eq!(
-            check
-                .detail
-                .iter()
-                .any(|line| line.contains("per-user ACL")),
-            cfg!(windows),
-            "{:?}",
-            check.detail
-        );
     }
 
     /// An over-wide credential file must be a problem that names the file and
     /// its mode, and it must be exit 2 (fix a bit locally), never 4.
-    #[cfg(unix)]
     #[test]
     fn an_over_wide_credential_file_is_a_problem_that_names_it() {
         use std::os::unix::fs::PermissionsExt;

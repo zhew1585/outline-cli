@@ -118,7 +118,6 @@ fn zsh_registers_the_generated_completion() {
 /// Skipping is allowed where a POSIX shell is not part of the platform, but
 /// must not become the normal outcome, or every check here is a silent no-op.
 #[test]
-#[cfg(unix)]
 fn at_least_one_posix_shell_checked_the_scripts() {
     let usable: Vec<_> = ["bash", "zsh"]
         .into_iter()

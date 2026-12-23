@@ -162,7 +162,6 @@ async fn an_unknown_document_exits_5() {
     assert.failure().code(5).stdout(predicate::str::is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn web_prints_the_absolute_url_and_launches_the_opener() {
     let server = server_with(document()).await;
@@ -182,7 +181,6 @@ async fn web_prints_the_absolute_url_and_launches_the_opener() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn web_with_json_prints_the_link_as_an_object() {
     let server = server_with(document()).await;

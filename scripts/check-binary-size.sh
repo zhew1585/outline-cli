@@ -22,12 +22,11 @@
 #   target                        measured     budget    of budget
 #   aarch64-apple-darwin         3,782,224  4,080,000        93%
 #   x86_64-apple-darwin          4,369,768  4,720,000        93%
-#   x86_64-unknown-linux-musl    4,961,552  5,000,000        99%   (2026-12)
+#   x86_64-unknown-linux-musl    4,965,648  5,000,000        99%   (2026-12)
 #
-# The Apple figures are the larger of the local and CI measurements, since CI
-# gates. The musl figure was measured in an ubuntu:22.04 container (gcc
-# 11.4), the image the release builds it on; its size moves with the C
-# compiler.
+# Each figure is the larger of the local and CI measurements, since CI
+# gates. The musl figure is the CI one, from the ubuntu-22.04 runner the
+# release builds it on (rustc 1.100.1); its size moves with the C compiler.
 #
 # The musl row reads 99%, so its build log warns on every run, and it has
 # 38,448 B (0.8%) of headroom under the promise. Growth there is a product
@@ -101,10 +100,8 @@ fi
 
 # Mirror the RUSTFLAGS cargo-dist appends per target (cargo-dist 0.32.0,
 # cargo-dist/src/build/cargo.rs), so the measured binary is the shipped one
-# and `dist build` later in the same job reuses this compilation. If
-# dist-workspace.toml ever sets `msvc-crt-static = false`, drop the msvc arm.
+# and `dist build` later in the same job reuses this compilation.
 case "${EFFECTIVE_TARGET}" in
-    *-msvc) DIST_RUSTFLAGS=" -Ctarget-feature=+crt-static" ;;
     *-musl) DIST_RUSTFLAGS=" -Ctarget-feature=+crt-static -Clink-self-contained=yes" ;;
     *) DIST_RUSTFLAGS="" ;;
 esac
@@ -118,16 +115,9 @@ if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     RUSTFLAGS="${RUSTFLAGS:-}${DIST_RUSTFLAGS}" cargo build "${build_args[@]}"
 fi
 
-# Probe otl.exe too, for a Windows target under Git Bash.
-BIN=""
-for candidate in "${OUT_DIR}/${BIN_NAME}" "${OUT_DIR}/${BIN_NAME}.exe"; do
-    if [[ -f "${candidate}" ]]; then
-        BIN="${candidate}"
-        break
-    fi
-done
-if [[ -z "${BIN}" ]]; then
-    echo "error: no ${BIN_NAME} binary in ${OUT_DIR} (looked for ${BIN_NAME} and ${BIN_NAME}.exe)" >&2
+BIN="${OUT_DIR}/${BIN_NAME}"
+if [[ ! -f "${BIN}" ]]; then
+    echo "error: no ${BIN_NAME} binary in ${OUT_DIR}" >&2
     exit 1
 fi
 

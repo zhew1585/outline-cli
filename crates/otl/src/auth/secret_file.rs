@@ -11,8 +11,6 @@
 //!    redirect, and a FIFO a refusal instead of a hang.
 //! 5. The containing directory must not be writable by other users, who
 //!    could otherwise swap any file in it, including the refresh lock.
-//! 6. Windows has no POSIX permission bits, so this reports
-//!    [`Permissions::NotApplicable`] there.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -24,7 +22,6 @@ pub use crate::auth::file_guard::{
 
 use crate::auth::error::StoreError;
 use crate::auth::file_guard::classify;
-#[cfg(unix)]
 use crate::auth::paths::FILE_MODE;
 
 /// Maximum accepted size of a credential file; anything larger is
@@ -71,7 +68,6 @@ pub fn read_checked(path: &Path) -> Result<Option<String>, StoreError> {
 /// `O_NOFOLLOW` turns a symlink into `ELOOP` in the open itself, leaving no
 /// check-then-open window. `O_NONBLOCK` stops `open` on a FIFO with no
 /// writer from blocking forever before the type check can run.
-#[cfg(unix)]
 fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
     use rustix::fs::{Mode, OFlags};
 
@@ -87,7 +83,6 @@ fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
 }
 
 /// Explain an open failure in terms of what it means for a credential path.
-#[cfg(unix)]
 fn describe_open_failure(error: rustix::io::Errno) -> String {
     match error {
         rustix::io::Errno::LOOP => "it is a symbolic link, and a credential file must be a \
@@ -100,24 +95,7 @@ fn describe_open_failure(error: rustix::io::Errno) -> String {
     }
 }
 
-/// Open a credential file for reading (no Unix open flags available).
-///
-/// Windows has neither `O_NOFOLLOW` nor FIFOs at a filesystem path. The
-/// regular-file check on the opened handle still applies.
-#[cfg(not(unix))]
-fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(file)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(StoreError::Read {
-            path: display(path),
-            reason: error.to_string(),
-        }),
-    }
-}
-
 /// Require an opened credential file to be a regular file owned by us.
-#[cfg(unix)]
 fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
 
@@ -139,7 +117,6 @@ fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), Sto
 }
 
 /// Name the file type for an error message.
-#[cfg(unix)]
 fn describe_kind(metadata: &fs::Metadata) -> &'static str {
     use std::os::unix::fs::FileTypeExt;
 
@@ -157,22 +134,6 @@ fn describe_kind(metadata: &fs::Metadata) -> &'static str {
     } else {
         "not a regular file"
     }
-}
-
-/// Require an opened credential file to be a regular file (Windows).
-#[cfg(not(unix))]
-fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), StoreError> {
-    if metadata.is_file() {
-        return Ok(());
-    }
-    Err(StoreError::NotARegularFile {
-        path: display(path),
-        kind: if metadata.is_dir() {
-            "a directory"
-        } else {
-            "not a regular file"
-        },
-    })
 }
 
 /// Read at most [`MAX_CREDENTIAL_FILE_BYTES`] from an open file.
@@ -266,13 +227,11 @@ fn create_temp(dir: &Path, target: &Path) -> Result<(File, PathBuf), StoreError>
 
 /// `open(2)` a brand-new file with owner-only permissions from the start.
 fn open_owner_only(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(FILE_MODE);
-    }
+    options.mode(FILE_MODE);
     options.open(path)
 }
 
@@ -310,7 +269,6 @@ pub fn open_or_create_owner_only(path: &Path) -> Result<File, StoreError> {
 }
 
 /// Reopen a lock file that already exists, refusing a symlinked path.
-#[cfg(unix)]
 fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
     use rustix::fs::{Mode, OFlags};
 
@@ -323,26 +281,12 @@ fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
         })
 }
 
-/// Reopen a lock file that already exists (no Unix open flags available).
-#[cfg(not(unix))]
-fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| StoreError::Lock {
-            path: display(path),
-            reason: error.to_string(),
-        })
-}
-
 /// Whether `path` still names the same file as `file`.
 ///
 /// Locks live on an inode, but other processes resolve the pathname. If the
 /// lock path is unlinked or renamed after locking, the next process locks a
 /// new inode and both believe they hold the lock; comparing device and inode
 /// detects that.
-#[cfg(unix)]
 pub fn still_same_file(file: &File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
@@ -353,15 +297,6 @@ pub fn still_same_file(file: &File, path: &Path) -> bool {
         Ok(named) => named.dev() == held.dev() && named.ino() == held.ino(),
         Err(_) => false,
     }
-}
-
-/// Whether `path` still names the same file as `file` (Windows).
-///
-/// A locked file cannot be deleted or renamed while a handle is open, so the
-/// substitution this guards against on Unix is not reachable.
-#[cfg(not(unix))]
-pub fn still_same_file(_file: &File, _path: &Path) -> bool {
-    true
 }
 
 /// Delete a file, treating "already gone" as success.
@@ -384,7 +319,6 @@ fn remove_quietly(path: &Path) {
 /// Flush the directory entry so a completed rename survives a crash.
 ///
 /// Failures propagate: see `write_atomic`.
-#[cfg(unix)]
 fn sync_dir(dir: &Path) -> Result<(), StoreError> {
     let failed = |reason: String| StoreError::Write {
         path: display(dir),
@@ -395,15 +329,6 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
     };
     let handle = File::open(dir).map_err(|error| failed(error.to_string()))?;
     handle.sync_all().map_err(|error| failed(error.to_string()))
-}
-
-/// Flush the directory entry (no-op off Unix).
-///
-/// Windows has no directory descriptor to fsync: `File::open` on a
-/// directory fails. Its `MoveFileEx` replace is atomic for readers anyway.
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
-    Ok(())
 }
 
 /// Hex nonce for a temporary file name.
@@ -428,7 +353,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-    #[cfg(unix)]
     use crate::auth::paths::DIR_MODE;
 
     /// A scratch directory that cleans itself up.
@@ -449,7 +373,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn write_atomic_creates_the_file_at_exactly_0600() {
         use std::os::unix::fs::PermissionsExt;
@@ -465,7 +388,6 @@ mod tests {
     // enumeration, which the startup guard forbids here, so it lives in
     // `tests/credential_hygiene.rs`.
 
-    #[cfg(unix)]
     #[test]
     fn rewriting_a_wide_open_file_narrows_it_back_to_0600() {
         // rename(2) carries the temp file's own bits.
@@ -480,7 +402,6 @@ mod tests {
         assert_eq!(mode, FILE_MODE, "expected 0600, got {mode:04o}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn ensure_dir_creates_the_final_component_at_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -507,7 +428,6 @@ mod tests {
         assert_eq!(permissions(&path), Permissions::Missing);
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_checked_refuses_a_group_readable_file_with_a_fix_command() {
         use std::os::unix::fs::PermissionsExt;
@@ -527,7 +447,6 @@ mod tests {
         assert_eq!(mode, 0o640, "permissions were silently changed");
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_checked_refuses_every_flavour_of_over_wide_permissions() {
         use std::os::unix::fs::PermissionsExt;
@@ -541,7 +460,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_checked_accepts_a_file_stricter_than_0600() {
         use std::os::unix::fs::PermissionsExt;
@@ -566,7 +484,6 @@ mod tests {
 
     // --- what is actually at the path ---------------------------------
 
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_credential_path_is_refused_not_followed() {
         let dir = scratch();
@@ -581,7 +498,6 @@ mod tests {
         assert!(!text.contains("decoy"), "target content leaked: {text}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_fifo_at_the_credential_path_is_refused_without_hanging() {
         // This test hangs if O_NONBLOCK regresses.
@@ -592,12 +508,9 @@ mod tests {
             .arg("-m")
             .arg("600")
             .arg(&path)
-            .status();
-        match made {
-            Ok(status) if status.success() => {}
-            // No mkfifo on this platform: nothing to assert about fifos.
-            _ => return,
-        }
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo failed: {made}");
 
         let error = read_checked(&path).expect_err("a fifo must be refused");
         assert!(
@@ -606,7 +519,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_directory_at_the_credential_path_is_refused() {
         let dir = scratch();
@@ -618,7 +530,6 @@ mod tests {
 
     // --- the containing directory -------------------------------------
 
-    #[cfg(unix)]
     #[test]
     fn a_world_writable_credential_directory_is_refused() {
         use std::os::unix::fs::PermissionsExt;
@@ -632,7 +543,6 @@ mod tests {
         let _ = fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_group_writable_credential_directory_is_refused() {
         use std::os::unix::fs::PermissionsExt;
@@ -643,7 +553,6 @@ mod tests {
         let _ = fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_conventional_world_readable_config_directory_is_fine() {
         // `~/.config` is 0755 nearly everywhere, and read access reveals no
@@ -661,7 +570,6 @@ mod tests {
 
     // --- durability is reported ---------------------------------------
 
-    #[cfg(unix)]
     #[test]
     fn a_write_into_an_unwritable_directory_reports_failure() {
         use std::os::unix::fs::PermissionsExt;
@@ -680,16 +588,5 @@ mod tests {
     fn remove_treats_an_absent_file_as_removed() {
         let dir = scratch();
         remove(&dir.path().join("nope.toml")).unwrap();
-    }
-
-    #[test]
-    fn permission_description_for_windows_does_not_claim_bits_were_set() {
-        let text = Permissions::NotApplicable.describe();
-        assert!(text.contains("no POSIX permission bits"), "{text}");
-        assert!(text.contains("ACL"), "{text}");
-        assert!(
-            !text.contains("0600"),
-            "claims a mode it did not set: {text}"
-        );
     }
 }

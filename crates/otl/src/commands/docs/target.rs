@@ -12,11 +12,10 @@
 //! placement it is compared with what the destination names. That catches
 //! a directory swapped mid-write even if the swap is reverted. It cannot
 //! prevent the redirected write: that needs `openat`-style handles, which
-//! the standard library does not expose. Windows has no identity to
-//! compare, so there the check falls back to resolving the path.
+//! the standard library does not expose. If an identity could not be read,
+//! the check falls back to resolving the path.
 //!
-//! Directories are fsynced too, and the outcome is a
-//! [`super::dir::Durability`] so an unflushable platform is reported.
+//! Directories are fsynced too, and a flush that fails is reported.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -70,13 +69,9 @@ impl TempFile {
         };
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
-        // Windows will not rename an open file. On Unix the handle stays, so
-        // the inode number cannot be reused by a file swapped in at this
-        // path, which `remove` would then delete as ours.
-        #[cfg(not(unix))]
-        {
-            self.file = None;
-        }
+        // The handle stays open so the inode number cannot be reused by a
+        // file swapped in at this path, which `remove` would then delete as
+        // ours.
         Ok(())
     }
 
@@ -400,7 +395,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_temporary_file_replaced_after_creation_is_not_deleted() {
         let dir = tempfile::tempdir().unwrap();
@@ -435,7 +429,6 @@ mod tests {
         assert!(!temp_path.exists(), "the temporary file was left behind");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_removal_that_fails_is_reported_rather_than_swallowed() {
         // The returned error is what becomes `Written::stray`.
@@ -481,7 +474,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn landing_is_confirmed_by_identity_not_by_the_path() {
         // The file was written elsewhere and the directory put back:
@@ -516,11 +508,10 @@ mod tests {
         assert!(confirm_landing(&root, &gone, written).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn without_identities_landing_falls_back_to_resolving_the_path() {
-        // The Windows path, exercised here by passing `None`: weaker, but
-        // it still catches a symlink that is left in place.
+        // No recorded identity, exercised here by passing `None`: weaker,
+        // but it still catches a symlink that is left in place.
         use std::os::unix::fs::symlink;
 
         let outer = tempfile::tempdir().unwrap();
@@ -547,9 +538,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
 
         let result = write_atomically(&target, "a.md", "md", &mut names(), "x", false);
-        if cfg!(unix) {
-            let error = result.unwrap_err();
-            assert!(error.contains("replaced"), "{error}");
-        }
+        let error = result.unwrap_err();
+        assert!(error.contains("replaced"), "{error}");
     }
 }

@@ -9,33 +9,29 @@ use std::fs::{self, DirBuilder};
 use std::path::Path;
 
 use crate::auth::error::StoreError;
-#[cfg(unix)]
 use crate::auth::paths::{DIR_MODE, FORBIDDEN_MODE_BITS};
 use crate::auth::secret_file::display;
 
 /// Directory permission bits that make a credential directory unusable:
 /// group- or other-write, which lets another user swap the credential file
 /// or the refresh lock. Read access is fine (`~/.config` at 0755).
-#[cfg(unix)]
 const DIR_FORBIDDEN_WRITE_BITS: u32 = 0o022;
 
 /// What the platform can say about a credential file's permissions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permissions {
-    /// Unix: only the owner can read or write (no group/other bits).
+    /// Only the owner can read or write (no group/other bits).
     OwnerOnly {
         /// Rendered octal mode, e.g. `0600`.
         mode: String,
     },
-    /// Unix: someone other than the owner has access.
+    /// Someone other than the owner has access.
     TooOpen {
         /// Rendered octal mode, e.g. `0644`.
         mode: String,
     },
     /// The file does not exist yet.
     Missing,
-    /// Windows: POSIX permission bits do not exist on this platform.
-    NotApplicable,
     /// Metadata could not be read.
     Unknown {
         /// I/O failure description.
@@ -52,10 +48,6 @@ impl Permissions {
                 format!("{mode} - TOO OPEN, other users can read it; run `chmod 600` on it")
             }
             Self::Missing => "file does not exist yet".to_string(),
-            Self::NotApplicable => "not applicable on Windows: this platform has no POSIX \
-                 permission bits, so otl does not set any. Protection relies \
-                 entirely on the per-user ACL of your profile directory."
-                .to_string(),
             Self::Unknown { reason } => format!("could not be determined ({reason})"),
         }
     }
@@ -85,7 +77,6 @@ pub fn permissions(path: &Path) -> Permissions {
 }
 
 /// Classify already-fetched metadata.
-#[cfg(unix)]
 pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
     use std::os::unix::fs::MetadataExt;
 
@@ -96,12 +87,6 @@ pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
     } else {
         Permissions::TooOpen { mode: rendered }
     }
-}
-
-/// Classify already-fetched metadata (Windows has no bits to classify).
-#[cfg(not(unix))]
-pub(crate) fn classify(_metadata: &fs::Metadata) -> Permissions {
-    Permissions::NotApplicable
 }
 
 /// Create `dir` if needed, then require it to be safe to keep secrets in.
@@ -136,9 +121,6 @@ fn create_dir(dir: &Path) -> Result<(), StoreError> {
 }
 
 /// A `DirBuilder` that creates the directory owner-only.
-///
-/// Two `cfg` functions so the `mut` binding is not `unused_mut` on Windows.
-#[cfg(unix)]
 fn dir_builder() -> DirBuilder {
     use std::os::unix::fs::DirBuilderExt;
 
@@ -147,16 +129,8 @@ fn dir_builder() -> DirBuilder {
     builder
 }
 
-/// A plain `DirBuilder`: Windows has no POSIX bits to ask for, and the
-/// per-user profile ACL protects the directory.
-#[cfg(not(unix))]
-fn dir_builder() -> DirBuilder {
-    DirBuilder::new()
-}
-
 /// Refuse a credential directory anyone but its owner can write to, or that
 /// another user owns. Checked on the opened directory.
-#[cfg(unix)]
 pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     use std::fs::File;
     use std::os::unix::fs::MetadataExt;
@@ -193,15 +167,8 @@ pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Windows has no POSIX bits; the per-user profile ACL governs this.
-#[cfg(not(unix))]
-pub fn require_private_dir(_dir: &Path) -> Result<(), StoreError> {
-    Ok(())
-}
-
-/// The directory's octal mode, for health reports. [`require_private_dir`]
-/// decides usability.
-#[cfg(unix)]
+/// The directory's octal mode, or `None` when it cannot be read. For health
+/// reports; [`require_private_dir`] decides usability.
 pub fn directory_mode(dir: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -209,15 +176,7 @@ pub fn directory_mode(dir: &Path) -> Option<String> {
     Some(format!("{:04o}", metadata.mode() & 0o777))
 }
 
-/// The directory's octal mode (Windows has none).
-#[cfg(not(unix))]
-pub fn directory_mode(_dir: &Path) -> Option<String> {
-    None
-}
-
-/// Unix-only: the tests are about POSIX bits and symlinks. Gated on the
-/// module so `use super::*` is not an unused import on Windows.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 

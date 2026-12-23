@@ -30,8 +30,8 @@ pub fn script_for(shell: &str) -> String {
 }
 
 /// A shell that is present and works, or `None`: `--version` must exit 0 and
-/// name the shell. Spawning is not enough, since GitHub's Windows runners
-/// ship a WSL `bash.exe` that spawns and then fails.
+/// name the shell. Spawning is not enough, since a launcher stub can spawn
+/// and then fail.
 pub fn working_shell(name: &str) -> Option<std::path::PathBuf> {
     let probe = std::process::Command::new(name).arg("--version").output();
     let out = probe.ok()?;

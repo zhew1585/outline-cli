@@ -544,7 +544,6 @@ async fn a_bad_source_url_is_rejected_before_any_request() {
 /// `--spec` rejects anything that is not a regular file without opening it,
 /// since opening a FIFO blocks. The child is polled so a regression fails
 /// instead of hanging the suite.
-#[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_instead_of_blocking() {
     use std::process::{Command as Proc, Stdio};

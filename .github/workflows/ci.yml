@@ -1,14 +1,23 @@
 # CI on macOS and Linux: lint gates, a startup performance gate, a
-# runtime-YAML guard, a Windows-source lint, and a secrets-gated contract job.
+# runtime-YAML guard, and a secrets-gated contract job.
 #
 # Jobs run only on the shipped platforms (dist-workspace.toml `targets`).
-# Restoring Windows is one matrix edit here plus a `targets` edit there.
 #
 # Phone-home policy: only standard actions (checkout, rust-toolchain,
 # rust-cache), no telemetry or update-check actions. Third-party actions are
 # pinned to full commit SHAs.
 #
 # dtolnay/rust-toolchain pinned to a SHA needs `with: toolchain: stable`.
+#
+# The `macos-latest` legs run on `homemac`, the maintainer's self-hosted
+# arm64 Mac, because hosted macOS arm64 runners were repeatedly unavailable.
+# The matrix value stays `macos-latest` so the required check names do not
+# change. A pull request from a fork keeps the hosted runner. That fallback
+# is not a security boundary, since a fork controls its own copy of this
+# file: the boundary is the repository setting that holds outside
+# contributors' workflow runs for approval, so read a fork's `.github/`
+# changes before approving it. rust-cache is skipped on homemac because its
+# post step prunes CARGO_HOME. The release workflow stays on hosted runners.
 name: CI
 
 on:
@@ -27,10 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The shipped platforms. Re-add windows-latest here when that target
-        # ships again.
+        # The shipped platforms.
         os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'homemac' || matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
@@ -38,6 +46,7 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: runner.environment == 'github-hosted'
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -86,16 +95,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'homemac' || matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: runner.environment == 'github-hosted'
       - name: install hyperfine (macOS)
         if: runner.os == 'macOS'
-        run: brew install hyperfine
+        # homemac already has it; the hosted fallback does not.
+        run: command -v hyperfine >/dev/null || brew install hyperfine
       - name: install hyperfine (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes hyperfine
@@ -120,11 +131,12 @@ jobs:
     # reach only the two `run` steps, never third-party actions.
     #
     # macOS only: one shipped platform is enough to exercise the workspace.
+    # It runs on homemac unconditionally: it never runs for a pull request.
     name: contract tests (real workspace)
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
-    runs-on: macos-latest
+    runs-on: homemac
     steps:
       - name: check for contract-test credentials
         id: creds
@@ -145,29 +157,9 @@ jobs:
         if: steps.creds.outputs.present == 'true'
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: steps.creds.outputs.present == 'true'
       - name: run contract smoke tests
         if: steps.creds.outputs.present == 'true'
         env:
           OUTLINE_TEST_URL: ${{ secrets.OUTLINE_TEST_URL }}
           OUTLINE_TEST_API_KEY: ${{ secrets.OUTLINE_TEST_API_KEY }}
         run: cargo test -p outline-cli --test contract_smoke -- --ignored
-
-  windows-source-lint:
-    # Windows does not ship, but the `#[cfg(windows)]` branches and
-    # tests/portability.rs are kept, and nothing else compiles them.
-    # `cargo clippy --target` never links, so no Windows runner or MSVC
-    # toolchain is needed.
-    name: windows source still lints (no windows runner)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: stable
-          components: clippy
-          targets: x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - name: clippy for x86_64-pc-windows-msvc
-        run: bash scripts/win-check.sh

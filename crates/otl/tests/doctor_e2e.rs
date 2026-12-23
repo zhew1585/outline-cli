@@ -124,7 +124,6 @@ async fn a_rejected_credential_exits_four() {
 ///
 /// The environment key is exported so that "nothing was sent" cannot hold
 /// merely because there was nothing to send.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_over_wide_credential_file_exits_two_before_anything_is_sent() {
     use std::os::unix::fs::PermissionsExt;
@@ -266,7 +265,6 @@ async fn an_unparsable_config_file_exits_two_from_the_configuration_check() {
 ///
 /// `require_regular_owned` checks the open descriptor for the caller's own
 /// uid, so another user cannot plant a file this CLI would read.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writable_directory_around_a_sound_file_is_a_warning() {
     use std::os::unix::fs::PermissionsExt;
@@ -325,7 +323,6 @@ async fn a_writable_directory_around_a_sound_file_is_a_warning() {
 
 /// The same case with the network on: the credential is actually used, which
 /// is the half `--offline` cannot show.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writable_directory_does_not_stop_the_instance_from_being_checked() {
     use std::os::unix::fs::PermissionsExt;
@@ -387,7 +384,6 @@ async fn an_instance_answering_with_something_other_than_json_exits_one() {
 /// A dangling symlink where the credential file belongs is a file problem:
 /// the report must not call the path empty while the credential check
 /// refuses it.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dangling_credential_symlink_is_reported_as_a_file_problem() {
     let api = instance(200).await;

@@ -211,10 +211,10 @@ fn plan(target: &Target, force: bool) -> Plan {
 
 /// Write the document, replacing whatever is there in one step.
 ///
-/// A temporary file plus `persist`, so a reader never sees half a document;
-/// `persist` also replaces the destination on Windows, unlike
-/// `std::fs::rename`.
+/// A temporary file plus `persist`, so a reader never sees half a document.
 fn write_document(target: &Target) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let dir = target.dir();
     // Re-checked here because `create_dir_all` succeeds on a link to a
     // directory. The race window is left open: the document is public, and
@@ -234,11 +234,7 @@ fn write_document(target: &Target) -> std::io::Result<()> {
     file.flush()?;
     // Ordinary document permissions, not the temporary file's 0600: the
     // document is public and an agent may run as another user.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644))?;
-    }
+    std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644))?;
     file.persist(target.file()).map_err(|error| error.error)?;
     Ok(())
 }
@@ -403,7 +399,6 @@ mod tests {
 
     /// `--force` does not extend to a path that is not a regular file:
     /// writing through a symlink is a write to wherever it points.
-    #[cfg(unix)]
     #[test]
     fn a_symlink_is_refused_even_with_force() {
         let dir = tempfile::tempdir().unwrap();

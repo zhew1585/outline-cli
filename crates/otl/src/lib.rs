@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(unix))]
+compile_error!("otl supports macOS and Linux only");
+
 pub mod auth;
 pub mod browser;
 pub mod cli;

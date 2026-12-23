@@ -50,7 +50,7 @@ pub struct CredentialHealth {
     pub file_readable: bool,
     /// Absolute path of the directory holding it.
     pub directory: PathBuf,
-    /// Octal mode of the directory, where the platform has one.
+    /// Octal mode of the directory, or `None` when it cannot be read.
     pub directory_mode: Option<String>,
     /// Why the directory is unusable, if it is.
     ///
@@ -329,7 +329,6 @@ mod tests {
         assert!(health.lines().iter().any(|line| line.contains("none")));
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_over_wide_file_is_reported_as_unusable_with_its_mode() {
         use std::os::unix::fs::PermissionsExt;
@@ -371,7 +370,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_directory_other_users_can_write_is_reported_as_a_problem() {
         use std::os::unix::fs::PermissionsExt;
@@ -395,7 +393,6 @@ mod tests {
         let _ = std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_0755_directory_is_reported_with_its_real_mode() {
         // Allowed, since others cannot write it, but not owner-only.
@@ -452,7 +449,6 @@ mod tests {
         assert!(health.profiles.is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_sound_file_in_a_writable_directory_is_readable_but_not_usable() {
         use std::os::unix::fs::PermissionsExt;
@@ -482,7 +478,6 @@ mod tests {
 
     /// A dangling symlink is something at the path that every read refuses
     /// (`read_checked` opens `O_NOFOLLOW`).
-    #[cfg(unix)]
     #[test]
     fn a_dangling_symlink_is_a_file_problem_and_not_an_absent_file() {
         let (dir, store) = scratch();
@@ -502,7 +497,6 @@ mod tests {
 
     /// A symlink to a sound file is refused too: the read path opens
     /// `O_NOFOLLOW`.
-    #[cfg(unix)]
     #[test]
     fn a_symlink_to_a_sound_file_is_also_a_file_problem() {
         let (dir, store) = scratch();

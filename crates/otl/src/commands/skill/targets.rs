@@ -256,31 +256,9 @@ pub fn frontmatter_value(document: &str, key: &str) -> Option<String> {
 
 /// Whether this metadata describes a path that redirects elsewhere.
 ///
-/// On Windows a directory junction is not `is_symlink()`, so reparse
-/// points are checked too.
+/// On Unix a symlink is the only redirect a path can be.
 pub fn is_redirect(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_symlink() || is_reparse_point(meta)
-}
-
-/// Whether a path is a Windows reparse point that `is_symlink()` misses -
-/// a junction or a mount point.
-///
-/// Only type-checked, by `scripts/win-check.sh`; no test runs it.
-#[cfg(windows)]
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-
-    /// `FILE_ATTRIBUTE_REPARSE_POINT`, which covers junctions and mount
-    /// points as well as symlinks.
-    const REPARSE_POINT: u32 = 0x0400;
-
-    meta.file_attributes() & REPARSE_POINT != 0
-}
-
-/// On Unix a symlink is the only redirect, which [`is_redirect`] checks.
-#[cfg(not(windows))]
-fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
-    false
+    meta.file_type().is_symlink()
 }
 
 /// Frontmatter delimiter line.
@@ -402,7 +380,6 @@ mod tests {
     }
 
     /// A symlink at the document's path is unusable, not resolved.
-    #[cfg(unix)]
     #[test]
     fn a_symlink_is_never_treated_as_an_installed_copy() {
         let dir = tempfile::tempdir().unwrap();

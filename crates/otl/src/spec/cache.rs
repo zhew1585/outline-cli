@@ -40,8 +40,7 @@ pub const CACHE_DIR_ENV: &str = "OTL_CACHE_DIR";
 
 /// Application name used to derive the per-platform cache directory:
 /// `~/.cache/outline-cli` (Linux, honouring `XDG_CACHE_HOME`),
-/// `~/Library/Caches/outline-cli` (macOS),
-/// `%LOCALAPPDATA%\outline-cli\cache` (Windows).
+/// `~/Library/Caches/outline-cli` (macOS).
 const APPLICATION: &str = "outline-cli";
 
 /// File name of the cache inside the cache directory.
@@ -418,8 +417,8 @@ pub fn store(ops: &[OpSpec], meta: &CacheMeta) -> Result<PathBuf, CacheError> {
 ///
 /// The temporary file gets a random name and exclusive creation via
 /// `tempfile`, since a predictable name could be pre-created as a symlink
-/// or a world-writable file. It is 0600 on Unix, `persist` replaces an
-/// existing target on Windows too, and on failure it is removed on drop.
+/// or a world-writable file. It is 0600, and on failure it is removed on
+/// drop.
 pub fn store_at(file: &Path, ops: &[OpSpec], meta: &CacheMeta) -> Result<(), CacheError> {
     // Apply the load-side rules, so whatever is written loads back.
     super::validate_ops(ops).map_err(|reason| CacheError::Damaged {

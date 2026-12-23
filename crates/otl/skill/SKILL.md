@@ -98,8 +98,7 @@ export OUTLINE_URL=https://docs.example.com          # this shell only
 
 ```toml
 # config.toml in the config directory reported as `config_file` by doctor
-# (~/.config/outline-cli/config.toml on Linux and macOS,
-#  %APPDATA%\outline-cli\config on Windows)
+# (~/.config/outline-cli/config.toml on Linux and macOS)
 default_profile = "work"
 
 [profiles.work]
@@ -427,9 +426,8 @@ files are the output. The summary is:
 
 `exported` holds the paths written, relative to `out`.
 
-The test for "this backup is usable" is `complete == true && durable != false`
-- `durable: null` means "this platform cannot confirm a flush", not "it
-failed". In `failed[]`, `id` is `null` for a listing row that never had one, so
+The test for "this backup is usable" is `complete == true && durable != false`.
+In `failed[]`, `id` is `null` for a listing row that never had one, so
 retry the entries where `id != null` and report the rest.
 
 ## 6. Any operation, and its contract
