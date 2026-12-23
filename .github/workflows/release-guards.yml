@@ -129,11 +129,11 @@ jobs:
           fi
           echo "no updater artifact in the release plan"
 
-      - name: both platforms and the shell installer are planned
+      - name: every shipped target and the shell installer are planned
         shell: bash
         run: |
           # Guards the acceptance criteria themselves: a shell installer for
-          # both shipped Apple triples. Since Homebrew was dropped this is
+          # every shipped triple. Since Homebrew was dropped this is
           # the *only* install channel, so a dropped target or a dropped
           # installer does not narrow the release, it breaks it. Assert the
           # plan by name.
@@ -142,6 +142,7 @@ jobs:
             "outline-cli-installer.sh"
             "outline-cli-aarch64-apple-darwin.tar.xz"
             "outline-cli-x86_64-apple-darwin.tar.xz"
+            "outline-cli-x86_64-unknown-linux-musl.tar.xz"
           )
           missing=0
           for artifact in "${expected[@]}"; do
