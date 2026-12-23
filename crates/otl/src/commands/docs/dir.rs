@@ -51,23 +51,9 @@ pub(super) fn identity_of_handle(file: &std::fs::File) -> Option<FileId> {
 }
 
 /// Open a directory so its inode stays allocated while we hold the handle.
-///
-/// Unix opens a directory with a plain read; Windows needs a backup-semantics
-/// flag that the standard library does not expose, so there the pin keeps no
-/// handle - which is consistent, because Windows exposes no identity to pin
-/// either (see [`identity_of`]).
 #[cfg(unix)]
 fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
-}
-
-#[cfg(not(unix))]
-fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
-    let _ = path;
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "opening a directory handle needs an API the standard library does not expose here",
-    ))
 }
 
 /// Pull the identity out of metadata, where the platform has one.
@@ -77,12 +63,6 @@ fn identity_of(metadata: &std::fs::Metadata) -> Option<FileId> {
         use std::os::unix::fs::MetadataExt;
 
         Some((metadata.dev(), metadata.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows exposes a file index only through an unstable std API.
-        let _ = metadata;
-        None
     }
 }
 
@@ -240,16 +220,6 @@ pub fn flush_directory(path: &Path) -> Result<Durability, String> {
             .map(|()| Durability::Flushed)
             .map_err(|error| format!("cannot flush the directory: {}", error.kind()))
     }
-    #[cfg(not(unix))]
-    {
-        // No way to obtain a directory handle through the standard library,
-        // so nothing can be flushed and nothing may be claimed. Reported
-        // rather than returned as a success: a Windows branch that pretends
-        // to have done the work is exactly the failure mode this project
-        // forbids.
-        let _ = path;
-        Ok(Durability::Unconfirmed)
-    }
 }
 
 #[cfg(test)]
@@ -269,10 +239,8 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
 
-        if cfg!(unix) {
-            let error = target.verify().unwrap_err();
-            assert!(error.contains("replaced"), "{error}");
-        }
+        let error = target.verify().unwrap_err();
+        assert!(error.contains("replaced"), "{error}");
     }
 
     /// Why [`Dir`] keeps the directory open, asserted rather than described.

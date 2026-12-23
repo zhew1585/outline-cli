@@ -15,11 +15,6 @@ use std::collections::BTreeSet;
 use common::export::{row, server_with, tree, COLLECTION};
 use common::{blocking, otl_at};
 use predicates::prelude::*;
-// `json!` is only reached by the Unix-gated tests below, so on another
-// target it is genuinely unused. Silenced per target rather than dropped:
-// CI runs clippy with `-D warnings` on Windows too, and an unused import
-// there fails that leg while looking perfectly fine here.
-#[cfg_attr(not(unix), allow(unused_imports))]
 use serde_json::{json, Value};
 use wiremock::MockServer;
 
@@ -452,36 +447,6 @@ async fn a_successful_export_reports_itself_as_durable() {
     assert_eq!(parsed["durable"], json!(true));
     assert_eq!(parsed["complete"], json!(true));
     assert_eq!(parsed["stray"], json!([]));
-}
-
-#[cfg(not(unix))]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_platform_that_cannot_flush_reports_unconfirmed_durability() {
-    // The counterpart, and the reason `durable` is a tri-state: a platform
-    // with no way to flush a directory must say so rather than claim a
-    // guarantee nothing checked.
-    let server = server_with(vec![row("a", "Alpha", None)]).await;
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("export");
-    let uri = server.uri();
-    let target = out.clone();
-    let output = blocking(move || {
-        otl_at(&uri)
-            .args(["docs", "export", "--collection", COLLECTION, "--out"])
-            .arg(&target)
-            .output()
-            .unwrap()
-    })
-    .await;
-
-    assert_eq!(output.status.code(), Some(0));
-    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        parsed["durable"],
-        Value::Null,
-        "an unflushable platform must not report durable: true"
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("could not be confirmed"));
 }
 
 #[cfg(unix)]

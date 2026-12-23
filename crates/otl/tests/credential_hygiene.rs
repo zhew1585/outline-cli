@@ -211,19 +211,6 @@ fn the_credential_health_report_is_reusable_by_doctor() {
     assert!(!rendered.contains(SECRET), "{rendered}");
 }
 
-#[cfg(not(unix))]
-#[test]
-fn on_windows_the_report_states_that_protection_rests_on_the_acl() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = seed(dir.path());
-    let rendered = report::credential_health(&store).lines().join("\n");
-    assert!(
-        rendered.contains("no POSIX permission bits"),
-        "Windows must not claim permissions it did not set: {rendered}"
-    );
-    assert!(rendered.contains("ACL"), "{rendered}");
-}
-
 #[cfg(unix)]
 #[test]
 fn on_unix_the_report_states_the_actual_mode() {

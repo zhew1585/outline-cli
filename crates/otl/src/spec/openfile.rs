@@ -76,19 +76,10 @@ pub(crate) fn open_with_timeout(path: &Path, timeout: Duration) -> Result<File, 
 /// Compared by identity (device and inode), not by type: a path swapped
 /// between the check and the open may well point at another REGULAR file,
 /// which a type comparison would happily accept.
-///
-/// Windows has no stable equivalent in the standard library, so the check
-/// degrades to the type comparison the caller already does. That is a
-/// weaker guarantee, and it is stated here rather than pretended away.
 #[cfg(unix)]
 pub(crate) fn is_same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     left.dev() == right.dev() && left.ino() == right.ino()
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_same_file(_left: &std::fs::Metadata, _right: &std::fs::Metadata) -> bool {
-    true
 }
 
 #[cfg(test)]

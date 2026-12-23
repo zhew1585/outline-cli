@@ -130,16 +130,11 @@ impl TempFile {
         };
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
-        // Windows will not rename a file that is still open, so the handle
-        // has to go there. On Unix it deliberately stays: a live descriptor
-        // keeps this inode allocated, and that is the only thing stopping
-        // Linux from handing its number straight to a file someone swaps in
-        // at the same path - which `remove` would then delete as if it were
-        // ours. Renaming and unlinking an open file are both fine on Unix.
-        #[cfg(not(unix))]
-        {
-            self.file = None;
-        }
+        // The handle deliberately stays open: a live descriptor keeps this
+        // inode allocated, and that is the only thing stopping Linux from
+        // handing its number straight to a file someone swaps in at the same
+        // path - which `remove` would then delete as if it were ours.
+        // Renaming and unlinking an open file are both fine on Unix.
         Ok(())
     }
 
@@ -686,9 +681,7 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
 
         let result = write_atomically(&target, "a.md", "md", &mut names(), "x", false);
-        if cfg!(unix) {
-            let error = result.unwrap_err();
-            assert!(error.contains("replaced"), "{error}");
-        }
+        let error = result.unwrap_err();
+        assert!(error.contains("replaced"), "{error}");
     }
 }

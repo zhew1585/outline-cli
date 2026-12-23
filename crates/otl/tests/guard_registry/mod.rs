@@ -268,12 +268,6 @@ pub const FILE_READ_ALLOWLIST: &[Exception] = &[
     Exception {
         file: "crates/otl/src/auth/secret_file.rs",
         pattern: "File::open",
-        context: "match File::open(path) {",
-        count: 1,
-    },
-    Exception {
-        file: "crates/otl/src/auth/secret_file.rs",
-        pattern: "File::open",
         context: "let handle = File::open(dir)",
         count: 1,
     },
@@ -299,20 +293,8 @@ pub const FILE_READ_ALLOWLIST: &[Exception] = &[
     },
     Exception {
         file: "crates/otl/src/auth/secret_file.rs",
-        pattern: "OpenOptions",
-        context: "OpenOptions::new()",
-        count: 1,
-    },
-    Exception {
-        file: "crates/otl/src/auth/secret_file.rs",
         pattern: ".open(",
         context: "options.open(path)",
-        count: 1,
-    },
-    Exception {
-        file: "crates/otl/src/auth/secret_file.rs",
-        pattern: ".open(",
-        context: ".open(path)",
         count: 1,
     },
     // The credential DIRECTORY, opened to fsync it after a rename.

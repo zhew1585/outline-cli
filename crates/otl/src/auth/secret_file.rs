@@ -130,23 +130,6 @@ fn describe_open_failure(error: rustix::io::Errno) -> String {
     }
 }
 
-/// Open a credential file for reading (no Unix open flags available).
-///
-/// Windows has neither `O_NOFOLLOW` nor FIFOs at a filesystem path, and
-/// reparse-point traversal is governed by the directory ACL instead. The
-/// regular-file check on the opened handle still applies.
-#[cfg(not(unix))]
-fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(file)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(StoreError::Read {
-            path: display(path),
-            reason: error.to_string(),
-        }),
-    }
-}
-
 /// Require an opened credential file to be a regular file owned by us.
 ///
 /// A directory, device, socket or FIFO at the credential path is never
@@ -192,22 +175,6 @@ fn describe_kind(metadata: &fs::Metadata) -> &'static str {
     } else {
         "not a regular file"
     }
-}
-
-/// Require an opened credential file to be a regular file (Windows).
-#[cfg(not(unix))]
-fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), StoreError> {
-    if metadata.is_file() {
-        return Ok(());
-    }
-    Err(StoreError::NotARegularFile {
-        path: display(path),
-        kind: if metadata.is_dir() {
-            "a directory"
-        } else {
-            "not a regular file"
-        },
-    })
 }
 
 /// Read at most [`MAX_CREDENTIAL_FILE_BYTES`] from an open file.
@@ -371,19 +338,6 @@ fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
         })
 }
 
-/// Reopen a lock file that already exists (no Unix open flags available).
-#[cfg(not(unix))]
-fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| StoreError::Lock {
-            path: display(path),
-            reason: error.to_string(),
-        })
-}
-
 /// Whether `path` still names the same file as `file`.
 ///
 /// Locks live on an inode, but the pathname is what other processes resolve.
@@ -404,15 +358,6 @@ pub fn still_same_file(file: &File, path: &Path) -> bool {
         Ok(named) => named.dev() == held.dev() && named.ino() == held.ino(),
         Err(_) => false,
     }
-}
-
-/// Whether `path` still names the same file as `file` (Windows).
-///
-/// A locked file cannot be deleted or renamed while a handle is open, so the
-/// substitution this guards against on Unix is not reachable.
-#[cfg(not(unix))]
-pub fn still_same_file(_file: &File, _path: &Path) -> bool {
-    true
 }
 
 /// Delete a file, treating "already gone" as success.
@@ -449,17 +394,6 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
     };
     let handle = File::open(dir).map_err(|error| failed(error.to_string()))?;
     handle.sync_all().map_err(|error| failed(error.to_string()))
-}
-
-/// Flush the directory entry (no-op off Unix).
-///
-/// Windows has no directory descriptor to fsync: `File::open` on a
-/// directory fails outright, so there is nothing to propagate. Its
-/// `MoveFileEx` replace is atomic with respect to readers regardless, which
-/// is the property the credential file depends on.
-#[cfg(not(unix))]
-fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
-    Ok(())
 }
 
 /// Hex nonce for a temporary file name.

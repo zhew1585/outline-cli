@@ -384,33 +384,13 @@ impl EnvLayer {
     }
 }
 
-/// Whether environment variable NAMES are case-insensitive on this platform.
-///
-/// They are on Windows, where the environment block nevertheless preserves
-/// whatever case was used to set a variable: `set outline_api_key_work=K`
-/// stores that spelling, and `GetEnvironmentVariable` still finds it under
-/// any case. `std::env::var` therefore works for the fixed names, but a scan
-/// over `std::env::vars` sees the original spelling and must compare
-/// case-insensitively or it would miss the variable and report it unset.
-/// POSIX names are case-sensitive, where `outline_api_key_work` is a
-/// genuinely different variable that must NOT be accepted.
-pub(super) const ENV_NAMES_ARE_CASE_INSENSITIVE: bool = cfg!(windows);
-
 /// The profile-key suffix of an environment variable name, or `None` when the
 /// name is not a per-profile API key variable.
 ///
-/// `case_insensitive` selects the platform rule (see
-/// `ENV_NAMES_ARE_CASE_INSENSITIVE`); it is a parameter rather than a
-/// `cfg!` inside the body so that both platform behaviours are testable
-/// everywhere. The suffix is upper-cased on the case-insensitive path so it
-/// matches what [`api_key_var_suffix`] derives from a profile name.
-pub fn profile_api_key_suffix(env_name: &str, case_insensitive: bool) -> Option<String> {
-    let suffix = if case_insensitive {
-        let upper = env_name.to_ascii_uppercase();
-        upper.strip_prefix(ENV_API_KEY_PREFIX)?.to_string()
-    } else {
-        env_name.strip_prefix(ENV_API_KEY_PREFIX)?.to_string()
-    };
+/// Variable names are case-sensitive: `outline_api_key_work` is a genuinely
+/// different variable from `OUTLINE_API_KEY_WORK` and is NOT accepted.
+pub fn profile_api_key_suffix(env_name: &str) -> Option<String> {
+    let suffix = env_name.strip_prefix(ENV_API_KEY_PREFIX)?.to_string();
     (!suffix.is_empty()).then_some(suffix)
 }
 

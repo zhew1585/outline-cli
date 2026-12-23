@@ -110,12 +110,6 @@ pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
     }
 }
 
-/// Classify already-fetched metadata (Windows has no bits to classify).
-#[cfg(not(unix))]
-pub(crate) fn classify(_metadata: &fs::Metadata) -> Permissions {
-    Permissions::NotApplicable
-}
-
 /// Create `dir` if needed, then require it to be safe to keep secrets in.
 ///
 /// Only the final component is CREATED with owner-only permissions: the
@@ -157,13 +151,6 @@ fn create_dir(dir: &Path) -> Result<(), StoreError> {
 }
 
 /// A `DirBuilder` that creates the directory owner-only.
-///
-/// Two `cfg` functions rather than one function with a `cfg` block inside:
-/// the mode is the only thing that needs `mut`, so a single binding is
-/// `unused_mut` on Windows - which `cargo clippy -- -D warnings` on
-/// windows-latest treats as an error. Every other platform difference in this
-/// module is already shaped this way, and this one being different is what
-/// let it break the Windows build.
 #[cfg(unix)]
 fn dir_builder() -> DirBuilder {
     use std::os::unix::fs::DirBuilderExt;
@@ -171,16 +158,6 @@ fn dir_builder() -> DirBuilder {
     let mut builder = DirBuilder::new();
     builder.mode(DIR_MODE);
     builder
-}
-
-/// A plain `DirBuilder`: Windows has no POSIX bits to ask for.
-///
-/// The directory is protected by the per-user ACL of the profile directory it
-/// is created under, which is the same thing that protects the credential
-/// file there. Stated rather than left implied - see [`Permissions`].
-#[cfg(not(unix))]
-fn dir_builder() -> DirBuilder {
-    DirBuilder::new()
 }
 
 /// Refuse a credential directory anyone but its owner can write to.
@@ -224,13 +201,7 @@ pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Windows has no POSIX bits; the per-user profile ACL governs this.
-#[cfg(not(unix))]
-pub fn require_private_dir(_dir: &Path) -> Result<(), StoreError> {
-    Ok(())
-}
-
-/// The directory's octal mode, where the platform has one.
+/// The directory's octal mode, or `None` when it cannot be read.
 ///
 /// Reported rather than judged: [`require_private_dir`] decides usability,
 /// this exists so a health report can state the real mode instead of a
@@ -241,12 +212,6 @@ pub fn directory_mode(dir: &Path) -> Option<String> {
 
     let metadata = fs::metadata(dir).ok()?;
     Some(format!("{:04o}", metadata.mode() & 0o777))
-}
-
-/// The directory's octal mode (Windows has none).
-#[cfg(not(unix))]
-pub fn directory_mode(_dir: &Path) -> Option<String> {
-    None
 }
 
 /// Unix-only by construction: every test in here is about POSIX permission
