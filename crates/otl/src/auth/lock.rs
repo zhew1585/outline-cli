@@ -1,21 +1,10 @@
 //! The credential-file transaction lock.
 //!
-//! Why a FILE lock and not an in-process mutex: refresh tokens rotate on
-//! every use, so two `otl` PROCESSES touching the credential file at the
-//! same time can each spend the same refresh token, or one can write back a
-//! stale snapshot over the other's rotation. Either way the file ends up
-//! holding a token the server has already retired. A process-local mutex
-//! cannot prevent that; an advisory lock in the credential directory can.
-//!
-//! **Every read-modify-write of the credential file takes this lock**, not
-//! just token refresh. `set-key`, `login`, `logout` and refresh all mutate
-//! the same file, and a lock that only one of them respects is not a lock.
-//! [`crate::auth::credentials::CredentialStore::update`] is the way to do
-//! it; this module is the primitive underneath.
-//!
-//! The lock is taken around the read-modify-write, never around waiting for
-//! a human or a browser. Holding it across interactive input would let one
-//! forgotten terminal block every other `otl` process.
+//! An advisory file lock, because refresh tokens rotate on every use and two
+//! `otl` processes could otherwise spend the same one or write back a stale
+//! snapshot. Every read-modify-write of the credential file takes it, through
+//! [`crate::auth::credentials::CredentialStore::update`]. It is never held
+//! while waiting for a human or a browser.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -28,9 +17,6 @@ use crate::auth::paths::LOCK_FILE_NAME;
 use crate::auth::secret_file;
 
 /// How long to wait for another process to finish its transaction.
-///
-/// Generous compared with a token request (a second or two) but bounded, so
-/// a crashed process holding a stale lock cannot hang the CLI forever.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How often to retry while waiting for the lock.
@@ -45,11 +31,8 @@ pub struct CredentialLock {
 
 impl CredentialLock {
     /// Take the credential lock for `dir`, waiting up to [`LOCK_TIMEOUT`]
-    /// for another process to finish.
-    ///
-    /// Polls `try_lock` rather than blocking forever: a blocking `flock`
-    /// has no timeout, and inheriting one process's crash as a permanent
-    /// hang is worse than reporting it.
+    /// for another process to finish. Polls, since a blocking `flock` has no
+    /// timeout.
     pub fn acquire(dir: &Path) -> Result<Self, StoreError> {
         Self::acquire_within(dir, LOCK_TIMEOUT)
     }
@@ -57,9 +40,8 @@ impl CredentialLock {
     /// [`CredentialLock::acquire`] with an explicit budget (tests).
     pub fn acquire_within(dir: &Path, budget: Duration) -> Result<Self, StoreError> {
         let path = dir.join(LOCK_FILE_NAME);
-        // Validated on the opened descriptor: regular file, owned by us,
-        // owner-only, in a directory no other user can write to. Without
-        // that, a planted lock file makes the lock meaningless.
+        // Validated on the opened descriptor, so a planted lock file is
+        // refused.
         let file = secret_file::open_or_create_owner_only(&path)?;
         let deadline = Instant::now() + budget;
         loop {
@@ -93,11 +75,8 @@ impl CredentialLock {
 
     /// Confirm the locked descriptor is still what the path names.
     ///
-    /// The lock lives on an inode; other processes find it by pathname. If
-    /// the path was unlinked or replaced between opening and locking, the
-    /// next process would create a fresh inode, lock that, and both would
-    /// think they hold the lock - the exact split the lock exists to
-    /// prevent. This turns that race into a reported error.
+    /// The lock lives on an inode but is found by pathname: if the path was
+    /// replaced before locking, the next process would lock another inode.
     fn verify(file: File, path: PathBuf) -> Result<Self, StoreError> {
         if secret_file::still_same_file(&file, &path) {
             return Ok(Self { file, path });
@@ -117,9 +96,7 @@ impl CredentialLock {
 }
 
 impl Drop for CredentialLock {
-    /// Release explicitly rather than relying on the descriptor closing:
-    /// the intent is clearer, and a failure here has nothing left to
-    /// report to.
+    /// A failure to unlock here has nothing left to report to.
     fn drop(&mut self) {
         let _ = FileExt::unlock(&self.file);
     }
@@ -137,9 +114,8 @@ mod tests {
         let held = CredentialLock::acquire(dir.path()).unwrap();
         assert!(held.path().exists());
 
-        // A second attempt inside the same process must not sneak past the
-        // lock either: fs4 locks are per-file-handle, so a fresh handle
-        // sees the same contention another process would.
+        // fs4 locks are per-file-handle, so a fresh handle sees the same
+        // contention another process would.
         let contended = CredentialLock::acquire_within(dir.path(), Duration::from_millis(120));
         assert!(
             contended.is_err(),

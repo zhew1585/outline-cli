@@ -1,17 +1,11 @@
 //! Reading and answering one HTTP request on the loopback callback.
 //!
-//! Split out of [`crate::auth::loopback`], which owns the listener and the
-//! wait loop. Everything here is the wire format: parse a request line,
-//! decide whether it is the redirect, validate it, write a reply.
+//! [`crate::auth::loopback`] owns the listener and the wait loop. Two
+//! properties matter here:
 //!
-//! Two properties are load-bearing and easy to lose in a refactor:
-//!
-//! - [`read_request_target`] budgets the WHOLE request line, not each read.
-//!   A per-read timeout only fires against a peer sending nothing, so a
-//!   peer sending one byte per second held a handler for hours.
-//! - [`finish`] compares `state` BEFORE it looks at the code. A redirect
-//!   that did not come from this login must not have its code exchanged,
-//!   whatever else the query contains.
+//! - [`read_request_target`] budgets the whole request line, not each read,
+//!   so a peer trickling one byte per second cannot hold a handler.
+//! - [`finish`] compares `state` before it looks at the code.
 
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
@@ -25,10 +19,8 @@ use crate::auth::loopback::{CALLBACK_HOST, CALLBACK_PATH};
 /// Maximum bytes read from one request line.
 const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
 
-/// Shortest socket read timeout used while a budget is still running.
-///
-/// A zero timeout means "block forever" to the socket API, which is the
-/// opposite of what any of this wants.
+/// Shortest socket read timeout used while a budget is still running. A
+/// zero timeout means "block forever" to the socket API.
 const MIN_READ_WINDOW: Duration = Duration::from_millis(10);
 
 /// What the browser was redirected with.
@@ -68,8 +60,7 @@ fn finish(
     redirect: Redirect,
     expected_state: &str,
 ) -> Result<String, OAuthError> {
-    // State first: nothing else in the query may be acted on until the
-    // redirect is known to belong to this login.
+    // State first: nothing else in the query may be acted on before it.
     if redirect.state.as_deref() != Some(expected_state) {
         respond(
             stream,
@@ -114,14 +105,9 @@ fn finish(
 /// Read the request target out of an HTTP request line.
 ///
 /// Only `GET` is accepted, the line is capped at [`MAX_REQUEST_LINE_BYTES`],
-/// and - the part that matters - `budget` bounds the WHOLE line rather than
-/// each individual read. The loop therefore ends on time whether the peer
-/// sends nothing, sends one byte per second forever, or sends a valid
-/// request instantly.
-///
-/// Reading a byte at a time is not a cost: `BufReader` still does one
-/// syscall per bufferful, and the per-byte step is what lets the budget be
-/// checked as the line arrives.
+/// and `budget` bounds the whole line rather than each read. Reading byte
+/// by byte through `BufReader` lets the budget be checked as the line
+/// arrives.
 fn read_request_target(stream: &TcpStream, budget: Duration) -> Option<String> {
     let deadline = Instant::now() + budget;
     let mut reader = BufReader::new(stream.try_clone().ok()?);
@@ -181,12 +167,8 @@ fn parse_redirect(target: &str) -> Option<Redirect> {
 /// Maximum characters kept from redirect-supplied text.
 const MAX_REDIRECT_TEXT_CHARS: usize = 200;
 
-/// Make redirect query text safe to print.
-///
-/// The redirect comes through the user's browser, so its values are
-/// attacker-influenceable text like any other server response: it goes
-/// through the same hygiene pipeline (no secret to redact here, but control
-/// characters, invisible codepoints and length are all handled).
+/// Make redirect query text safe to print: it is attacker-influenceable,
+/// like any server response.
 fn sanitize_redirect_text(text: &str) -> String {
     engine::sanitize::clean_server_text(text, "", false, MAX_REDIRECT_TEXT_CHARS)
 }

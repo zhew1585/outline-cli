@@ -1,18 +1,10 @@
 //! Choosing the OAuth client a login speaks as, and binding its callback
 //! port.
 //!
-//! Split out of [`crate::auth::login`], which owns the flow itself. Three
-//! sources, in order of preference: a client id an administrator supplied,
+//! Sources, in order of preference: a client id an administrator supplied,
 //! one already recorded for this profile and instance, or one `otl`
-//! registers for itself.
-//!
-//! The ordering constraint that shapes all of it: a dynamically registered
-//! client is pinned to ONE exact redirect URI, so the port is bound BEFORE
-//! the registration is created - registering a port that then turns out to
-//! be taken would produce a client that can never complete a login - and a
-//! registration that can no longer be used must be deleted from the server
-//! BEFORE a replacement is created, because creating one overwrites the
-//! only credential that could ever delete it.
+//! registers for itself. A dynamic client is pinned to one exact redirect
+//! URI, so the port is bound before registering.
 
 use reqwest::blocking::Client as HttpClient;
 
@@ -52,11 +44,7 @@ pub fn acquire_client(
                     source: ClientSource::Cached,
                 });
             }
-            // A dynamic client is pinned to its exact redirect URI, so a
-            // port we can no longer bind makes the registration unusable.
-            // It has to come off the server BEFORE a replacement is
-            // created, because creating one overwrites the only credential
-            // that could ever delete it.
+            // The pinned port is taken, so the registration is unusable.
             None => retire(http, &cached, options.force_new_client)?,
         }
     }
@@ -93,21 +81,15 @@ fn rebind(cached: &ClientRegistration) -> Option<CallbackServer> {
 
 /// Remove a dynamic registration that can no longer be used.
 ///
-/// Registering a replacement overwrites the stored
-/// `registration_access_token`, which is the ONLY way to delete the old
-/// registration - Outline's admin UI cannot. So this must succeed before a
-/// replacement is created, and a failure stops the flow instead of trading
-/// a working login for a permanent orphan.
-///
-/// `forced` is the user saying, explicitly, that they accept the orphan.
+/// Must succeed before a replacement is created, because the replacement
+/// overwrites the only `registration_access_token` that can delete it.
+/// `forced` means the user accepts the orphan.
 fn retire(
     http: &HttpClient,
     registration: &ClientRegistration,
     forced: bool,
 ) -> Result<(), AuthError> {
     if !registration.dynamic {
-        // Nothing on the server belongs to us; the local record is just a
-        // cached client id.
         return Ok(());
     }
     let port = loopback::port_of(&registration.redirect_uri)
