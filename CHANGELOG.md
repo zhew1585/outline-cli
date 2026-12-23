@@ -6,7 +6,7 @@ This project is pre-1.0: breaking changes may land in a minor release until 1.0.
 `otl api <operation>` is explicitly excluded from that promise — its shape is the server's, not this CLI's.
 The curated commands, the exit-code table and the `--json` shapes are the contract.
 
-## Unreleased
+## 0.2.1 - 2026-12-23
 
 - `otl auth login` works when the browser runs on another machine.
   The redirect to the loopback port cannot arrive there, so paste the address of the page that fails to load into the terminal instead.
