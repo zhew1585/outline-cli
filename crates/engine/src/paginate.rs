@@ -1,17 +1,13 @@
 //! Caller-described auto-pagination.
 //!
-//! The engine knows the *shape* of a paginated exchange but none of the
-//! wire vocabulary: every field and parameter name comes from a
-//! [`PaginationSpec`] supplied by the caller. There are deliberately no
-//! literal request-parameter or envelope field names in this module, so no
-//! particular API vendor's convention is baked into the engine.
-//!
-//! An operation is paginated exactly when the caller passes a descriptor
-//! for it; the engine never sniffs operation or parameter names.
+//! The engine knows the shape of a paginated exchange but none of the wire
+//! vocabulary: every field and parameter name comes from a
+//! [`PaginationSpec`] supplied by the caller. An operation is paginated
+//! exactly when the caller passes a descriptor for it.
 //!
 //! The channel never truncates silently: any early stop is reported
 //! through [`Truncation`], and a mid-stream response that does not match
-//! the descriptor is a hard error rather than a short read.
+//! the descriptor is a hard error.
 
 use std::borrow::Cow;
 
@@ -56,17 +52,9 @@ pub struct PaginationSpec {
 
 /// How much the engine trusts the offset a server reports applying.
 ///
-/// The three states answer two independent questions - does this API
-/// report the applied offset at all, and is that report guaranteed? - so
-/// they are spelled out at the call site rather than inferred:
-///
-/// - a report that CONTRADICTS the request (or is there but unusable) is
-///   always a hard error, in every mode that looks: continuing would merge
-///   rows the engine cannot place;
-/// - a report that is ABSENT is a different situation. A spec can be wrong
-///   or drift, so an endpoint may simply not send the envelope. Refusing to
-///   work at all is a worse outcome than paging by the local counter and
-///   saying so, which is what [`Self::ValidateIfPresent`] does.
+/// A report that contradicts the request, or is present but unusable, is
+/// always a hard error. An absent report may just be spec drift, so
+/// [`Self::ValidateIfPresent`] pages by the local counter and says so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OffsetEcho {
     /// Never look at any reported offset; page purely by the local counter.
@@ -137,12 +125,12 @@ pub struct Fetched {
     /// The response envelope; for merged results, the descriptor's items
     /// pointer holds every fetched row.
     pub value: Value,
-    /// Present exactly when the result may be incomplete - callers MUST
-    /// surface this to the user (never truncate silently).
+    /// Present exactly when the result may be incomplete; callers must
+    /// surface this to the user.
     pub truncation: Option<Truncation>,
     /// True when at least one page arrived without the offset report the
     /// descriptor asked for, so page boundaries rest on the local counter
-    /// alone. Callers MUST tell the user (once): the rows are usable, but
+    /// alone. Callers must tell the user (once): the rows are usable, but
     /// unverified.
     pub offset_unconfirmed: bool,
 }
@@ -188,11 +176,9 @@ pub enum TruncationCause {
 impl TruncationCause {
     /// Whether truncation is proven (as opposed to merely possible).
     ///
-    /// Only [`Self::MaxItems`] is proven: that path deliberately requests
-    /// one row beyond the cap and receives it. Every other cause is a stop
-    /// condition that the data may have met exactly - including
-    /// [`Self::OffsetSpaceExhausted`], where failing to build the next
-    /// offset says nothing about whether the server had more rows.
+    /// Only [`Self::MaxItems`] is proven: it requests one row beyond the cap
+    /// and receives it. Every other cause is a stop the data may have met
+    /// exactly.
     pub fn is_definite(self) -> bool {
         matches!(self, Self::MaxItems)
     }
@@ -201,9 +187,8 @@ impl TruncationCause {
 /// The offset to start fetching from: the caller's own offset argument
 /// when present, otherwise zero.
 ///
-/// A malformed offset is rejected before any request is sent. The
-/// offending value is deliberately not echoed (arbitrary user input must
-/// not be reflected into diagnostics).
+/// A malformed offset is rejected before any request is sent, without
+/// echoing the value.
 pub(crate) fn start_offset(
     spec: &PaginationSpec,
     args: &[(String, String)],
@@ -211,8 +196,6 @@ pub(crate) fn start_offset(
     let Some((_, raw)) = args.iter().find(|(key, _)| *key == spec.offset_param) else {
         return Ok(0);
     };
-    // A bad offset is an ordinary parameter-validation failure, reported
-    // like any other one (and never echoing the offending value).
     raw.trim()
         .parse::<u64>()
         .map_err(|_| EngineError::InvalidParamValue {
@@ -241,11 +224,9 @@ pub(crate) struct AcceptedPage {
 
 /// Validate one response against the descriptor and take its rows out.
 ///
-/// EVERY page the request channel receives goes through here - each page
-/// of an auto-paginated fetch and the single page of a manually paged
-/// request alike. It is the only way to obtain rows from a response, so no
-/// branch can return data that skipped the offset-hint and items-pointer
-/// invariants. `page` is 1-based, for messages only.
+/// Every page the request channel receives goes through here, auto-paginated
+/// or manual, so no branch can return rows that skipped these checks. `page`
+/// is 1-based, for messages only.
 pub(crate) fn accept_page(
     spec: &PaginationSpec,
     response: &mut Value,
@@ -255,10 +236,8 @@ pub(crate) fn accept_page(
 ) -> Result<AcceptedPage, EngineError> {
     let offset_unconfirmed = check_offset_echo(spec, response, requested_offset)?;
     let capacity = page_capacity(spec, response);
-    // A response with no array at the items pointer does not match the
-    // descriptor the caller chose. Returning it - verbatim on page one or
-    // as partial rows later - would report an unknown result shape as a
-    // complete success, so it is always an error.
+    // No array at the items pointer means the response does not match the
+    // descriptor, so it is an error even on page one.
     let items =
         take_items(response, &spec.items_pointer).ok_or_else(|| EngineError::Pagination {
             reason: format!(
@@ -284,18 +263,11 @@ pub(crate) fn restore_items(spec: &PaginationSpec, value: &mut Value, items: Vec
 
 /// Report whether a single manually-paged response may be truncated.
 ///
-/// Fullness is judged against the page size the SERVER says it applied,
-/// because a server is free to clamp the requested size (comparing against
-/// the request would then miss a full page entirely). When no trustworthy
-/// applied size is available the result is reported as possibly truncated:
-/// staying silent would be exactly the silent truncation this module
-/// exists to prevent.
+/// Fullness is judged against the page size the server says it applied,
+/// since it may clamp the requested size. Without that hint the page is
+/// reported as possibly truncated.
 pub(crate) fn manual_page_truncation(page: &AcceptedPage) -> Option<Truncation> {
     let received = page.items.len() as u64;
-    // Some(applied): the server reported the page size it used, so a page
-    // that did not fill it is definitely the last one.
-    // None: no usable hint. The requested size cannot settle it (the
-    // server may have clamped), so warn conservatively.
     let looks_full = page.capacity.is_none_or(|applied| received >= applied);
     looks_full.then_some(Truncation {
         fetched: received,
@@ -404,12 +376,9 @@ fn finish(
 
 /// Check the offset the server reports against the one requested.
 ///
-/// Returns whether the page had to be accepted unconfirmed (no report,
-/// under [`OffsetEcho::ValidateIfPresent`]). A report that exists but
-/// contradicts the request - or cannot be compared - is fatal: advancing
-/// by the received count would skip or duplicate rows. A report that is
-/// simply absent is tolerated unless the descriptor declares it
-/// [`OffsetEcho::Required`].
+/// Returns whether the page was accepted unconfirmed (no report, under
+/// [`OffsetEcho::ValidateIfPresent`]). A report that contradicts the request
+/// or cannot be compared is fatal: advancing would skip or duplicate rows.
 fn check_offset_echo(
     spec: &PaginationSpec,
     response: &Value,

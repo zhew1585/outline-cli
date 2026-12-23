@@ -61,12 +61,8 @@ async fn location_is_returned_without_following_it() {
     assert!(target.received_requests().await.unwrap().is_empty());
 }
 
-/// The Location comes back exactly as the server sent it.
-///
-/// It is signed, so re-serializing it is not harmless: `Url::to_string`
-/// lowercases the host, drops a default port and normalizes
-/// percent-encoding, any of which can invalidate the signature the storage
-/// host will check. Validation must not rewrite what it validates.
+/// The Location comes back exactly as the server sent it: it is signed, so
+/// re-serializing it could invalidate the signature.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_location_is_returned_byte_for_byte() {
     let server = MockServer::start().await;

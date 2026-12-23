@@ -1,6 +1,6 @@
 //! Typed errors for the engine request channel.
 //!
-//! Every field of [`EngineError`] is credential-free BY CONSTRUCTION, so
+//! Every field of [`EngineError`] is credential-free, so
 //! the derived Debug, the Display, and the full `source()` chain are all
 //! safe to log:
 //!
@@ -30,15 +30,13 @@ use crate::ir::ParamType;
 pub enum EngineError {
     /// The credential source could not supply or renew a credential.
     ///
-    /// Credential-free by construction: [`CredentialError`] carries only
-    /// authored text composed by the source itself.
+    /// [`CredentialError`] carries only text the source authored.
     #[error(transparent)]
     Credential(#[from] CredentialError),
 
     /// The configured base URL could not be parsed or is not usable.
     ///
-    /// Deliberately does not carry the offending URL: a malformed value may
-    /// contain embedded credentials which must never reach logs or stderr.
+    /// Does not carry the URL: it may embed credentials.
     #[error("invalid base URL: {reason}")]
     InvalidBaseUrl {
         /// Human-readable reason.
@@ -51,9 +49,8 @@ pub enum EngineError {
 
     /// The request could not be assembled locally, so nothing was sent.
     ///
-    /// Deliberately carries only an authored reason and no source: a
-    /// builder error can embed the offending header value, which may be a
-    /// credential.
+    /// Carries no source: a builder error can embed the offending header
+    /// value, which may be a credential.
     #[error("request could not be built: {reason}")]
     InvalidRequest {
         /// Human-readable reason, free of any caller-supplied value.
@@ -199,8 +196,7 @@ pub enum EngineError {
 
     /// A `key=value` value does not conform to the parameter's scalar type.
     ///
-    /// Detected locally, before any network request. Carries no raw value:
-    /// error text must stay credential-free by construction.
+    /// Detected locally, before any network request. Carries no raw value.
     #[error("invalid value for parameter {name:?}: {reason}")]
     InvalidParamValue {
         /// The parameter name.
@@ -327,15 +323,12 @@ impl TransportKind {
     }
 }
 
-/// Whether a reqwest error that surfaced AFTER a response was received is a
-/// transport failure rather than a content problem.
+/// Whether a reqwest error raised after a response arrived is a (retryable)
+/// transport failure rather than malformed content.
 ///
-/// A body that times out or is cut mid-transfer must be reported as a
-/// (retryable) transport failure, not as malformed JSON: only a genuine
-/// syntax error means retrying cannot help. A truncated or aborted body
-/// surfaces as a body/timeout error, or as a decode error carrying an I/O
-/// error in its source chain; a genuine JSON syntax error carries only a
-/// serde error.
+/// A truncated or timed-out body surfaces as a body/timeout error, or as a
+/// decode error with an I/O error in its source chain; a genuine JSON syntax
+/// error carries only a serde error.
 pub fn is_transport_failure(error: &reqwest::Error) -> bool {
     error.is_timeout()
         || error.is_connect()

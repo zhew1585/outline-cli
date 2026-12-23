@@ -40,7 +40,7 @@ async fn fetches_all_pages_and_merges_rows() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn merged_envelope_drops_stale_page_metadata() {
-    // Finding 9: page 1's paging echo must not describe the merged result.
+    // Page 1's paging echo must not describe the merged result.
     let server = MockServer::start().await;
     mount_page(&server, 0, 2, items(0..2)).await;
     mount_page(&server, 2, 2, items(2..3)).await;
@@ -57,7 +57,7 @@ async fn merged_envelope_drops_stale_page_metadata() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_page_size_hint_keeps_paging_until_empty_page() {
-    // Finding 2: without a hint, a short page proves nothing - the server
+    // Without a hint, a short page proves nothing - the server
     // may have clamped it. Paging must continue until an empty page.
     let server = MockServer::start().await;
     mount_hintless_page(&server, 0, items(0..2)).await;
@@ -140,7 +140,7 @@ async fn server_returning_more_rows_than_requested_still_advances_correctly() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn conflicting_server_offset_hint_is_an_error() {
-    // Finding 2: a server that ignores the requested offset would make
+    // A server that ignores the requested offset would make
     // "advance by received" skip or duplicate rows.
     let server = MockServer::start().await;
     mount_page(&server, 0, 2, items(0..2)).await;
@@ -165,7 +165,7 @@ async fn conflicting_server_offset_hint_is_an_error() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn malformed_envelope_mid_stream_is_an_error_not_a_clean_success() {
-    // Finding 3 (reviewer PoC): page 2 answers with a non-array.
+    // Page 2 answers with a non-array.
     let server = MockServer::start().await;
     mount_page(&server, 0, 2, items(0..2)).await;
     Mock::given(method("POST"))
@@ -239,7 +239,7 @@ async fn max_items_larger_than_result_is_not_truncation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn page_limit_reports_possible_not_definite_truncation() {
-    // Finding 8: the data may have ended exactly at the cap.
+    // The data may have ended exactly at the cap.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/rpc/things.list"))
@@ -277,7 +277,7 @@ async fn page_limit_reports_possible_not_definite_truncation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn explicit_limit_arg_fetches_one_full_page_and_warns() {
-    // Finding 4: a caller-pinned page size means manual paging, but a full
+    // A caller-pinned page size means manual paging, but a full
     // page must still be reported as possibly truncated.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -348,7 +348,7 @@ async fn explicit_offset_arg_starts_pagination_there() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_offset_arg_is_rejected_before_any_request() {
-    // Finding 5: a bad offset must fail fast, not silently become 0.
+    // A bad offset must fail fast, not silently become 0.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/rpc/things.list"))
@@ -397,7 +397,7 @@ fn string_offset_op() -> OpSpec {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn offset_at_u64_max_cannot_overflow() {
-    // Finding 5: advancing past u64::MAX must not panic or wrap to 0.
+    // Advancing past u64::MAX must not panic or wrap to 0.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/rpc/things.list"))
@@ -427,8 +427,8 @@ async fn offset_at_u64_max_cannot_overflow() {
     assert_eq!(fetched.value["result"]["rows"].as_array().unwrap().len(), 1);
     let truncation = fetched.truncation.unwrap();
     assert_eq!(truncation.cause, TruncationCause::OffsetSpaceExhausted);
-    // failing to build the next offset does not prove
-    // the server had more rows.
+    // Failing to build the next offset does not prove the server had more
+    // rows.
     assert!(
         !truncation.cause.is_definite(),
         "offset exhaustion cannot prove truncation"
@@ -437,9 +437,8 @@ async fn offset_at_u64_max_cannot_overflow() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn non_list_first_response_is_an_error_not_a_silent_success() {
-    // the caller chose this descriptor, so a first
-    // page with no array at the items pointer is a protocol mismatch - not
-    // a complete result that happens to have an unknown shape.
+    // The caller chose this descriptor, so a first page with no array at
+    // the items pointer is a protocol mismatch.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/rpc/things.list"))

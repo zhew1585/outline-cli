@@ -124,8 +124,7 @@ async fn manual_page_warns_when_the_server_clamps_below_the_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn manual_page_warns_when_no_applied_size_hint_is_available() {
-    // with no trustworthy applied
-    // size, silence would be a silent truncation - warn conservatively.
+    // With no trustworthy applied size, warn conservatively.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(body_partial_json(json!({ LIMIT_PARAM: 100 })))
@@ -156,7 +155,6 @@ async fn manual_page_warns_when_no_applied_size_hint_is_available() {
 async fn duplicate_limit_arguments_are_rejected_before_any_request() {
     // The body builder rejects a repeated parameter outright, so the
     // engine can never send one value while judging fullness by another.
-    // (paginate's own lookups take the last occurrence as defense in depth.)
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/rpc/things.list"))
@@ -198,7 +196,7 @@ fn validate(spec: &PaginationSpec) -> Result<(), EngineError> {
 
 #[test]
 fn invalid_json_pointers_are_rejected_before_any_request() {
-    // strict RFC 6901, checked locally.
+    // Strict RFC 6901, checked locally.
     let cases = [
         "result/rows",    // no leading slash
         "/result/~2rows", // invalid escape
@@ -262,8 +260,8 @@ fn valid_pointers_including_escapes_and_root_are_accepted() {
 
 #[test]
 fn stale_metadata_pointer_overlapping_the_items_pointer_is_rejected() {
-    // metadata removal must never be able to delete
-    // the merged rows. Equal, ancestor and descendant all overlap.
+    // Metadata removal must never be able to delete the merged rows. Equal,
+    // ancestor and descendant all overlap.
     for stale in ["/result/rows", "/result", "", "/result/rows/0"] {
         let spec = PaginationSpec {
             stale_metadata_pointer: Some(Cow::Owned(stale.to_string())),
@@ -280,8 +278,8 @@ fn stale_metadata_pointer_overlapping_the_items_pointer_is_rejected() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stale_metadata_removal_follows_rfc_6901_array_indexes() {
-    // array indexes must not be parsed leniently -
-    // `00` is not a valid RFC 6901 index and must remove nothing.
+    // Array indexes must not be parsed leniently: `00` is not a valid
+    // RFC 6901 index and must remove nothing.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/rpc/things.list"))
@@ -346,8 +344,8 @@ async fn stale_metadata_removal_accepts_a_real_array_index() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn manual_page_branch_also_enforces_the_offset_hint() {
-    // Round-3 finding (PoC): the manual single-page branch must not be a
-    // hole in the offset invariant. Requested offset 5, server echoes a
+    // The manual single-page branch must not be a hole in the offset
+    // invariant. Requested offset 5, server echoes a
     // non-numeric offset, so the row it returned cannot be trusted.
     let server = MockServer::start().await;
     Mock::given(method("POST"))

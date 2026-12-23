@@ -3,7 +3,7 @@
 //! The IR is a plain static data table: one [`OpSpec`] per operation, each
 //! carrying its request parameters. It is produced at build time from an
 //! OpenAPI spec and interpreted at runtime by a single generic dispatcher.
-//! There is deliberately no per-endpoint generated code.
+//! There is no per-endpoint generated code.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -14,14 +14,6 @@ use serde::{Deserialize, Serialize};
 ///
 /// Any serialized IR (e.g. a future on-disk cache) must embed this version;
 /// a mismatch invalidates the whole artifact and forces a rebuild.
-///
-/// Version history: 2 added `OpSpec::summary`; 3 added
-/// `OpSpec::content_type`, `OpSpec::body_mode` and the `ParamSpec`
-/// constraint facets (`nullable`, `enum_values`, `minimum`, `maximum`);
-/// 4 added `ParamSpec::format`; 5 added `OpSpec::response_fields`;
-/// 6 added `ParamSpec::description`; 7 added recursive response-field
-/// descriptors (`FieldSpec::depth` and `FieldSpec::container`); 8 added
-/// `FieldSpec::children_omitted`.
 pub const IR_SCHEMA_VERSION: u32 = 8;
 
 /// How strictly a request is validated against the IR before being sent.
@@ -107,23 +99,15 @@ pub struct ParamSpec {
     pub maximum: Option<f64>,
     /// One-line prose from the source schema, empty when absent.
     ///
-    /// Carried for one reason, and it is not decoration: a schema may
-    /// declare no parameter required and still be unusable without one -
-    /// the constraint that says "give me exactly one of these two" is often
-    /// stated only in prose. A caller reading `required: false` on every
-    /// parameter would conclude that none is needed, which is worse than
-    /// having no information at all.
-    ///
-    /// Display-only text: nothing dispatches on it, so it is SANITIZED at
-    /// compile time (dangerous characters dropped, whitespace folded to one
-    /// line, length capped) rather than validated, exactly like
-    /// `OpSpec::summary`.
+    /// Constraints such as "exactly one of these two" are often stated only
+    /// here, so `required: false` alone can mislead. Display-only: sanitized
+    /// at compile time, like `OpSpec::summary`.
     pub description: Cow<'static, str>,
 }
 
 /// One field of an operation's response payload.
 ///
-/// These describe the shape of a single response ITEM (one row of a list
+/// These describe the shape of a single response item (one row of a list
 /// response, or the payload object itself), in source-schema declaration
 /// order. Consumers use them to pick output columns, so the same operation
 /// always renders the same way.
@@ -148,15 +132,10 @@ pub struct FieldSpec {
     /// Shape of a complex field, including whether children describe an
     /// object directly or one item of an array.
     pub container: FieldContainer,
-    /// Whether SOME of this field's declared properties are missing from
-    /// this list. Some, not all: a field can both carry children here and
-    /// have others omitted.
-    ///
-    /// True for a model that repeats one already open on its branch (a
-    /// recursive model, which has no finite expansion) and for a container
-    /// at the depth limit. Without it such a field is indistinguishable
-    /// from an object with no properties at all, which would deny a path
-    /// that actually exists.
+    /// Whether some (not necessarily all) of this field's declared
+    /// properties are missing from this list: a recursive model already open
+    /// on its branch, or a container at the depth limit. Without it such a
+    /// field would look like an object with no properties.
     pub children_omitted: bool,
 }
 

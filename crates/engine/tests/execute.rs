@@ -321,9 +321,9 @@ async fn token_prefix_cut_by_body_cap_is_redacted() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn token_smuggled_through_control_chars_is_discarded() {
-    // Adversarial-review PoC: the server interleaves control characters
-    // inside the reflected token so the exact match misses; whitespace
-    // normalization would otherwise reassemble a token a human can read.
+    // The server interleaves control characters inside the reflected token
+    // so the exact match misses; whitespace normalization would otherwise
+    // reassemble a token a human can read.
     let token = "reflected-secret-token";
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -365,9 +365,9 @@ async fn token_smuggled_through_control_chars_is_discarded() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn token_smuggled_through_invisible_characters_is_discarded() {
-    // U+200B ZERO WIDTH SPACE is neither is_control() nor
-    // is_whitespace(), so category-based stripping missed it while a reader
-    // sees the token unbroken. Also covers ZWJ and a variation selector.
+    // U+200B ZERO WIDTH SPACE is neither is_control() nor is_whitespace(),
+    // yet a reader sees the token unbroken. Also covers ZWJ and a variation
+    // selector.
     let token = "reflected-secret-token";
     for smuggled in [
         "reflected-\u{200b}secret-token",
@@ -420,9 +420,9 @@ async fn token_smuggled_through_invisible_characters_is_discarded() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn complete_json_envelope_in_a_capped_body_is_not_mangled() {
-    // JSON tolerates unlimited trailing whitespace, so a
-    // COMPLETE envelope can sit inside a body that hit the read cap. Its
-    // fields must not get the cut-fragment treatment.
+    // JSON tolerates unlimited trailing whitespace, so a complete envelope
+    // can sit inside a body that hit the read cap. Its fields must not get
+    // the cut-fragment treatment.
     let envelope = r#"{"error":"validation_error","message":"document not found"}"#;
     let padded = format!("{envelope}{}", " ".repeat(8200 - envelope.len()));
     assert!(padded.len() > 8192, "PoC must exceed the read cap");
@@ -457,8 +457,8 @@ async fn complete_json_envelope_in_a_capped_body_is_not_mangled() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn token_fragment_behind_capped_whitespace_is_discarded() {
-    // the cap lands on whitespace, so a single trailing-run
-    // drop leaves the 2-char token fragment sitting behind it.
+    // The cap lands on whitespace, so a single trailing-run drop leaves the
+    // 2-char token fragment sitting behind it.
     let token = "reflected-secret-token";
     let body = format!("{}re\n{}", "\n".repeat(8189), &token[2..]);
     let server = MockServer::start().await;
@@ -490,9 +490,9 @@ async fn token_fragment_behind_capped_whitespace_is_discarded() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn short_token_prefix_left_by_body_cap_is_discarded() {
-    // Adversarial-review PoC: the 8 KiB cap leaves only "re", shorter than
-    // the fragment minimum, so prefix redaction alone cannot catch it. The
-    // whole trailing run of a capped body must be dropped.
+    // The 8 KiB cap leaves only "re", shorter than the fragment minimum, so
+    // prefix redaction alone cannot catch it. The whole trailing run of a
+    // capped body must be dropped.
     let token = "reflected-secret-token";
     // 8190 filler bytes + the full token: the 8 KiB cap cuts the token
     // after its first two characters.
@@ -607,7 +607,7 @@ fn truncated_body_is_a_transport_error_not_invalid_json() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn genuine_json_syntax_error_stays_invalid_response() {
-    // A complete body that simply is not JSON must NOT be reclassified as a
+    // A complete body that simply is not JSON must not be reclassified as a
     // transport failure: retrying would not help.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -762,7 +762,7 @@ fn render_full_error_chain(error: &dyn std::error::Error) -> String {
 
 #[test]
 fn transport_error_debug_and_source_chain_are_credential_free() {
-    // reqwest errors embed the full request URL in Display AND Debug; the
+    // reqwest errors embed the full request URL in Display and Debug; the
     // engine must store them URL-stripped (without_url) so that even
     // callers formatting {:?} or walking source() never see a path secret.
     let client = Client::new("http://127.0.0.1:9/PATH-SECRET-9c7a", "PATH-SECRET-9c7a").unwrap();

@@ -239,10 +239,8 @@ fn huge_retry_after_header_is_capped_by_the_policy() {
 #[test]
 fn a_delta_seconds_header_beyond_u64_is_capped_not_shortened() {
     // `18446744073709551616` is u64::MAX + 1: a well-formed delta-seconds
-    // value that does not fit the integer type. Answering "wait forever"
-    // with the SHORTEST wait the policy has would be the exact opposite of
-    // what the server asked, so it clamps to max_wait like any other
-    // oversized value.
+    // value that does not fit the integer type. It clamps to max_wait like
+    // any other oversized value.
     let policy = fast_policy();
     for header in [
         "18446744073709551616",
@@ -287,10 +285,8 @@ fn token_bucket_paces_after_burst() {
 fn token_bucket_never_rewinds_its_refill_clock() {
     use engine::TokenBucket;
 
-    // Finding 7: two threads may read the clock and then enter the lock in
-    // the opposite order. Accounting a stale `now` must not roll the
-    // refill timestamp back, or tokens already granted get re-credited and
-    // the bucket exceeds its configured rate.
+    // Two threads may read the clock and then enter the lock in the
+    // opposite order. A stale `now` must not roll the refill timestamp back.
     let start = Instant::now();
     let later = start + Duration::from_secs(1);
     // 1 token per second, burst 1: every grant must be a second apart.
@@ -324,8 +320,8 @@ fn token_bucket_never_rewinds_its_refill_clock() {
 
 #[test]
 fn clients_sharing_a_throttle_cannot_exceed_the_rate() {
-    // Finding 7: the throttle is an injectable shared handle, and several
-    // clients sharing it must be paced against one another.
+    // Several clients sharing one throttle handle are paced against one
+    // another.
     use std::thread;
 
     const RATE: f64 = 20.0;

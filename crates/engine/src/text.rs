@@ -1,23 +1,15 @@
 //! One classification of characters that are unsafe to print verbatim.
 //!
-//! Lives in the engine because BOTH layers need the same answer: the
-//! engine scrubs server-sent text before it reaches stderr, and the CLI
-//! scrubs server-, config- or filesystem-provided text before it reaches
-//! a table cell, a completion description or a diagnostic.
-//!
-//! Nothing here is protocol-specific: it is a function from `char` to a
-//! category, with no notion of what the text describes.
+//! Lives in the engine because both layers need the same answer: the engine
+//! scrubs server text bound for stderr, and the CLI scrubs text bound for a
+//! table cell, a completion description or a diagnostic.
 //!
 //! The table covers every assigned `General_Category=Cf` codepoint
-//! (Unicode 15.1) plus `U+00AD` and `U+180E`.
-//! [`tests::every_format_character_is_classified`] pins that by
-//! enumerating the ranges rather than by sampling them.
+//! (Unicode 15.1) plus `U+00AD` and `U+180E`, pinned by
+//! [`tests::every_format_character_is_classified`].
 //!
-//! How to RENDER a hazard is the caller's, because the right answer
-//! differs: a diagnostic wants the character gone, a data cell wants
-//! honest width, and a payload (`--json`) wants the server's bytes
-//! untouched. [`hazard`] returns a category so that a caller has to match
-//! on it and cannot be unaware of one.
+//! How to render a hazard is the caller's choice. [`hazard`] returns a
+//! category so that a caller has to match on it.
 
 /// A reason a character must not be forwarded to a terminal verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,24 +21,18 @@ pub enum Hazard {
     /// A bidirectional embedding, override, isolate or mark, or one of the
     /// deprecated shaping controls.
     ///
-    /// These have SCOPE: an unterminated `U+202E` reverses the visual order
-    /// of everything after it, which in a table means the rest of the row,
-    /// not just the cell that carried it. `U+200E`/`U+200F` are unscoped but
-    /// still reorder the neutral characters around them, across a cell
-    /// boundary just as happily. The `U+206A..U+206F` block is deprecated
-    /// but still changes how the text after it is shaped.
+    /// These reach past the cell that carries them: an unterminated `U+202E`
+    /// reverses the rest of the row.
     BidiFormat,
     /// A zero-width or otherwise invisible character.
     ///
     /// Occupies no column, so it can hide inside a value, pad a name to
     /// evade a comparison, or make two different strings render identically.
     Invisible,
-    /// Invisible, but semantically required by the text it sits in:
-    /// unlike the rest these carry MEANING in ordinary text (`U+200D`
-    /// joins an emoji ligature, `U+200C` is required for Persian and
-    /// Hindi, the tag block `U+E0020..U+E007F` spells out a flag
-    /// emoji's subdivision), so a surface showing DATA has to keep them
-    /// while a surface showing a NAME being compared or quoted should not.
+    /// Invisible, but meaningful in ordinary text: `U+200D` joins an emoji
+    /// ligature, `U+200C` is required for Persian and Hindi, and the tag
+    /// block `U+E0020..U+E007F` spells a flag's subdivision. A surface
+    /// showing data keeps them; one showing a name being compared should not.
     Joiner,
 }
 
@@ -118,9 +104,7 @@ mod tests {
     #[test]
     fn a_joiner_is_its_own_category_because_it_carries_meaning() {
         // The family emoji is six codepoints held together by three ZWJs;
-        // dropping them would render four separate people. A surface that
-        // shows DATA has to keep them, and one that shows a NAME being
-        // compared should not.
+        // dropping them would render four separate people.
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
         assert_eq!(
             family
@@ -134,9 +118,7 @@ mod tests {
     #[test]
     fn a_flag_subdivision_is_in_the_same_category_as_a_joiner() {
         // The Scotland flag is a black flag plus `gbsct` spelled in tag
-        // characters and a terminator. They are invisible, and they are the
-        // data - so they belong with the joiners rather than with the
-        // characters a data cell may drop.
+        // characters and a terminator.
         let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
         assert_eq!(
             scotland
@@ -149,9 +131,8 @@ mod tests {
 
     #[test]
     fn every_format_character_is_classified() {
-        // The list has been found short three times. These are every
-        // assigned `General_Category=Cf` codepoint plus U+00AD and U+180E,
-        // so a fourth omission fails here instead of in a review.
+        // Every assigned `General_Category=Cf` codepoint plus U+00AD and
+        // U+180E.
         let ranges: &[(u32, u32)] = &[
             (0x00ad, 0x00ad),
             (0x0600, 0x0605),
@@ -186,7 +167,6 @@ mod tests {
                 );
             }
         }
-        // And the specific ones earlier reviews named as missing.
         for c in ['\u{070f}', '\u{1bca0}', '\u{0600}', '\u{13430}', '\u{206a}'] {
             assert!(hazard(c).is_some(), "U+{:04X}", c as u32);
         }
