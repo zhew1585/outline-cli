@@ -1,35 +1,18 @@
 //! The migration path across an `IR_SCHEMA_VERSION` bump.
 //!
-//! Every bump invalidates the cache `otl spec sync` has written on a user's
-//! machine (recursive response descriptors took the IR from 6 to 7, the
-//! `children_omitted` marker from 7 to 8). That is expected and by design -
-//! a cache is regenerable - but "expected" only counts if the four things a
-//! user then does actually work. This file builds a cache in an OLD shape, by
-//! hand, and drives them:
+//! Every bump invalidates the cache `otl spec sync` wrote on a user's
+//! machine. This file builds a cache in an old shape and checks that:
 //!
 //! 1. ordinary commands keep working, on the built-in table;
-//! 2. the warning says the cache is OUTDATED, not damaged, and names the fix;
+//! 2. the warning says the cache is outdated, not damaged, and names the fix;
 //! 3. `otl doctor` reports it and does not call the environment broken;
 //! 4. `otl spec sync` rebuilds it and `otl spec reset` clears it.
 //!
-//! # Why the old records are written out by hand, and what that does NOT
-//! prove
-//!
-//! Operation records are `bincode`: positional, with no field names. A test
-//! that wrote a CURRENT record and only lowered the version number in the
-//! metadata would describe a file no build ever produced, so the v6 structs
-//! are mirrored below, field for field and variant for variant, and
-//! serialized with the same encoder.
-//!
-//! What that buys is a PLAUSIBLE fixture, and nothing more: `cache::load`
-//! compares the version in the metadata before it decodes any operation, so
-//! these records are never decoded and this file cannot tell whether the
-//! mirror is faithful. Do not read the mirror as an assertion about the v6
-//! layout. Nor is the exact old version load-bearing - every version other
-//! than the current one takes the same path - and that is why the mirror is
-//! left at 6 rather than chased forward on each bump: a fixture that has to
-//! be rewritten to keep testing the same gate is a fixture that will be
-//! rewritten wrongly.
+//! The v6 structs are mirrored below so the fixture is a file a real build
+//! could have written. `cache::load` checks the version before decoding any
+//! operation, so the mirror is never decoded and is not an assertion about
+//! the v6 layout. Any version other than the current one takes the same
+//! path, so it stays at 6.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -44,8 +27,7 @@ mod common;
 use common::cache::{push_record, record, write_body, FORMAT_VERSION, MAGIC};
 use common::isolate;
 
-/// The version these hand-written records claim to be. Any version other
-/// than the current one exercises the same gate; see the module note.
+/// The version these hand-written records claim to be.
 const PREVIOUS_IR_SCHEMA_VERSION: u32 = 6;
 
 // --- the v6 layout, mirrored ------------------------------------------------
@@ -179,17 +161,16 @@ fn run(cache: &Path, args: &[&str]) -> (String, String, i32) {
     )
 }
 
-/// The first thing a user does after upgrading is run a command. It works,
-/// on the built-in table, and the diagnostic tells the truth about why.
+/// A command after an upgrade works on the built-in table, and the
+/// diagnostic says the cache is outdated.
 #[test]
 fn a_cache_from_the_previous_ir_version_is_outdated_not_damaged() {
     let cache = previous_version_cache();
     let (stdout, stderr, code) = run(cache.path(), &["api", "list"]);
     assert_eq!(code, 0, "an old cache must never brick a command: {stderr}");
 
-    // The whole point of decoding the provenance record before the operation
-    // records: `bincode` is positional, so reading v6 operations as v7 would
-    // fail somewhere in the middle and be reported as corruption.
+    // `bincode` is positional, so decoding old operations as new ones would
+    // fail midway and read as corruption.
     assert!(stderr.contains("outdated"), "{stderr}");
     assert!(!stderr.contains("damaged"), "{stderr}");
     assert!(stderr.contains("IR schema version 6"), "{stderr}");
@@ -209,7 +190,7 @@ fn a_cache_from_the_previous_ir_version_is_outdated_not_damaged() {
 }
 
 /// `describe` is on the same table resolution, so it must answer the same
-/// way rather than, say, failing where `list` succeeded.
+/// way.
 #[test]
 fn describe_falls_back_to_the_built_in_table_too() {
     let cache = previous_version_cache();
@@ -220,8 +201,8 @@ fn describe_falls_back_to_the_built_in_table_too() {
     assert_eq!(contract["source"], "built-in", "{contract}");
 }
 
-/// `doctor` exists to explain exactly this state, and a discarded cache is
-/// a WARNING: nothing about it stops `otl` from working.
+/// A discarded cache is a warning in `doctor`: nothing about it stops `otl`
+/// from working.
 #[test]
 fn doctor_reports_the_discarded_cache_without_calling_the_environment_broken() {
     let cache = previous_version_cache();
@@ -292,9 +273,7 @@ fn sync_rebuilds_the_cache_and_reset_clears_it() {
     assert_eq!(contract["source"], "built-in", "{contract}");
 }
 
-/// `spec reset` must clear an unreadable cache too - a user who hits the
-/// warning and reaches for the bigger hammer cannot be told the file is
-/// unreadable and therefore undeletable.
+/// `spec reset` must clear a cache this build cannot read.
 #[test]
 fn reset_removes_a_cache_this_build_cannot_read() {
     let cache = previous_version_cache();

@@ -1,6 +1,5 @@
 //! End-to-end CLI tests for auto-pagination + `--limit`, 429 backoff and
-//! the rate-limit exit code, via assert_cmd against
-//! wiremock.
+//! the rate-limit exit code, via assert_cmd against wiremock.
 //!
 //! Diagnostics printed to stderr are compared against golden files; the
 //! server origin and measured wait times are normalized away first, since
@@ -138,8 +137,8 @@ async fn limit_flag_without_truncation_stays_silent() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_pagination_hint_does_not_stop_early() {
-    // the server omits its pagination echo and
-    // returns fewer rows than requested. Paging must continue.
+    // The server omits the page size and returns fewer rows than requested.
+    // Paging must continue.
     let server = MockServer::start().await;
     for (offset, rows) in [(0, items(0..2)), (2, items(2..3)), (3, vec![])] {
         Mock::given(method("POST"))
@@ -166,7 +165,7 @@ async fn missing_pagination_hint_does_not_stop_early() {
         3,
         "rows silently dropped: {stdout}"
     );
-    // The offset IS echoed here (only the page size is missing), so the
+    // The offset is echoed here (only the page size is missing), so the
     // result is fully confirmed and there is nothing to report.
     assert_eq!(stderr, "", "unexpected diagnostics: {stderr}");
 }
@@ -194,8 +193,8 @@ async fn malformed_page_two_fails_instead_of_reporting_success() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn raw_limit_arg_fetches_one_page_and_warns() {
-    // a raw limit= must not silently return one
-    // page as if it were everything.
+    // A raw limit= must not silently return one page as if it were
+    // everything.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.list"))
@@ -231,7 +230,7 @@ async fn raw_limit_arg_fetches_one_page_and_warns() {
 
 #[test]
 fn limit_flag_with_raw_limit_arg_is_a_usage_error() {
-    // Finding 4: the two mean different things; refuse rather than guess.
+    // The two mean different things; refuse rather than guess.
     otl()
         .env("OUTLINE_URL", "http://127.0.0.1:9")
         .env("OUTLINE_API_KEY", "test-key")
@@ -259,8 +258,8 @@ fn limit_flag_on_a_non_list_operation_is_a_usage_error() {
 
 #[test]
 fn invalid_offset_arg_is_a_usage_error_without_network() {
-    // Finding 5: a bad offset must never silently become 0. Port 9 is
-    // closed, so any request would surface as a transport error instead.
+    // A bad offset must never silently become 0. Port 9 is closed, so any
+    // request would surface as a transport error instead.
     for bad in ["offset=abc", "offset=-1", "offset=1.5"] {
         otl()
             .env("OUTLINE_URL", "http://127.0.0.1:9")
@@ -311,7 +310,7 @@ async fn rate_limited_request_retries_and_succeeds_with_stderr_notice() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn exhausted_retries_exit_with_the_rate_limit_code() {
-    // Finding 6: rate-limit exhaustion has its own documented exit code.
+    // Rate-limit exhaustion has its own documented exit code.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.info"))
@@ -346,9 +345,8 @@ fn limit_flag_rejects_zero() {
 
 #[test]
 fn duplicate_argument_keys_are_a_usage_error() {
-    // only one value can reach the request
-    // body, so a repeated key must be refused rather than silently
-    // resolved. Port 9 is closed: any request would fail differently.
+    // Only one value can reach the request body, so a repeated key must be
+    // refused. Port 9 is closed: any request would fail differently.
     otl()
         .env("OUTLINE_URL", "http://127.0.0.1:9")
         .env("OUTLINE_API_KEY", "test-key")
@@ -362,8 +360,7 @@ fn duplicate_argument_keys_are_a_usage_error() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn server_clamped_manual_page_warns() {
-    // limit=1000, Outline applies 25 and says
-    // so, and more rows exist. Staying silent would be silent truncation.
+    // limit=1000, Outline applies 25 and says so, and more rows exist.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.list"))
@@ -473,7 +470,7 @@ async fn absent_offset_echo_succeeds_with_a_notice_and_correct_rows() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn offset_space_exhausted_is_reported_as_possible_truncation() {
-    // the data may have ended exactly there.
+    // The data may have ended exactly there.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.list"))
@@ -498,9 +495,9 @@ async fn offset_space_exhausted_is_reported_as_possible_truncation() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn manual_page_with_unconfirmed_offset_fails() {
-    // Round-3 PoC: `documents.list offset=5 limit=1` against a server that
-    // ignores the offset and echoes a non-numeric one must not return the
-    // wrong row as a success.
+    // `documents.list offset=5 limit=1` against a server that ignores the
+    // offset and echoes a non-numeric one must not return the wrong row as
+    // a success.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.list"))

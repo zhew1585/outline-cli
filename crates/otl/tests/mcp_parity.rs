@@ -82,16 +82,9 @@ async fn fetch_attachment_returns_the_signed_location_without_following_it() {
     assert_eq!(value["signedUrl"], signed);
 }
 
-/// `fetch attachment` echoes the id it was given beside the signed URL, so
-/// that object is AUTHORED here rather than forwarded from the server. Two
-/// defences stand behind it, and this pins the outer one: the id is a
-/// `format: uuid` parameter, every curated command validates strictly, and
-/// `fetch` exposes no `--no-validate`, so text that could reorder a
-/// terminal never even reaches the request.
-///
-/// The inner defence - `output::emit_authored` scrubbing what it prints - is
-/// unit-tested in `commands/output.rs`, because nothing that survives this
-/// check can carry a hazard into the output.
+/// `fetch attachment` echoes the id it was given, so the id is validated as
+/// a uuid before any request. The scrub in `output::emit_authored` is
+/// unit-tested in `commands/output.rs`.
 #[tokio::test(flavor = "multi_thread")]
 async fn fetch_attachment_refuses_an_id_that_could_reorder_a_terminal() {
     // A right-to-left override, a zero-width joiner and a soft hyphen: none

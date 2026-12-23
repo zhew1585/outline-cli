@@ -1,36 +1,17 @@
 //! Guard: platform-specific code must be behind a `cfg`.
 //!
 //! `std::os::unix` does not exist when compiling for Windows, and
-//! `std::os::windows` does not exist on Unix. Using either without a `cfg`
-//! guard compiles perfectly on the author's machine and fails the build on
-//! the other platform - including in TEST modules, where it takes the whole
-//! test harness down with it, so `cargo test --workspace` on that platform
-//! never runs a single test.
+//! `std::os::windows` does not exist on Unix. An unguarded use builds on the
+//! author's machine and fails on the other platform; in a test module it
+//! takes the whole harness down. CI builds on Windows, but only after a
+//! push: this moves the check into the local gate.
 //!
-//! That is exactly what happened once: splitting a file moved a test into a
-//! new module and left its `#[cfg(unix)]` behind. Every local gate stayed
-//! green because every local gate runs on Unix.
-//!
-//! CI does build on Windows and would catch it, but only after a push. This
-//! test moves the same check into the local gate, where the mistake is made.
-//!
-//! # What it does NOT catch
-//!
-//! Only the shape above: a platform module named without a guard. It cannot
-//! see the OTHER half of the same mistake, which is what a `cfg` leaves
-//! BEHIND - an import, a `mut` binding or a whole function that is used only
-//! inside `#[cfg(unix)]` and is therefore dead on Windows. Those are lints,
-//! they are cfg-sensitive, and deciding them means running the compiler for
-//! the other target. This guard would have to reimplement rustc to guess.
-//!
-//! `scripts/win-check.sh` runs that compile (`cargo clippy --target
-//! x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings`), which
-//! is the only thing that does catch them - and it is the local gate that
-//! gets forgotten, because it is the one the other four commands do not
-//! imply. It was forgotten right after `auth/secret_file.rs` was split into
-//! `auth/file_guard.rs`, and Windows CI failed on exactly those two lints in
-//! the new file. [`the_windows_cross_check_is_offered_to_developers`] keeps
-//! the reminder from being deleted; running it is still a human act.
+//! It cannot see what a `cfg` leaves behind (an import, a `mut` binding or
+//! a function used only under `#[cfg(unix)]`, so dead on Windows). Those
+//! are cfg-sensitive lints that only `scripts/win-check.sh` catches, by
+//! running clippy for the Windows target.
+//! [`the_windows_cross_check_is_offered_to_developers`] keeps that script
+//! from being deleted.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -39,17 +20,15 @@ use std::path::{Path, PathBuf};
 /// Platform modules that only exist on some targets.
 const PLATFORM_MODULES: &[&str] = &["std::os::unix", "std::os::windows", "std::os::wasi"];
 
-/// This file, which NAMES the platform modules as data - in its own
-/// documentation and in the fixtures of the negative test below - rather
-/// than importing them. Scanning itself would only ever find those.
+/// This file, which names the platform modules as data rather than
+/// importing them.
 const SELF: &str = "tests/portability.rs";
 
 /// How far above a use the guarding attribute may sit.
 ///
-/// Generous on purpose: an item's `#[cfg]` can be separated from the line
-/// that needs it by a doc comment and a signature. The indentation rule
-/// below is what keeps the window from matching an unrelated attribute in a
-/// neighbouring item.
+/// An item's `#[cfg]` can be separated from the line that needs it by a doc
+/// comment and a signature. The indentation rule below keeps the window
+/// from matching a neighbouring item's attribute.
 const GUARD_WINDOW: usize = 40;
 
 #[test]
@@ -84,9 +63,7 @@ fn platform_specific_code_is_behind_a_cfg() {
             ));
         }
     }
-    // The scan has to have found something, or a rename of the platform
-    // modules would turn this test into one that passes by looking at
-    // nothing.
+    // Not vacuous: a rename of the platform modules would otherwise pass.
     assert!(
         scanned > 0,
         "no platform-specific code found at all: the guard is not looking \
@@ -118,19 +95,11 @@ fn is_guarded(lines: &[&str], index: usize, module: &str) -> bool {
         .any(|line| is_cfg_for(line.trim_start(), platform) && indentation(line) <= depth)
 }
 
-/// Whether one attribute line is a `cfg` that ENABLES code for `platform`.
+/// Whether one attribute line is a `cfg` that enables code for `platform`.
 ///
-/// Two ways to get this wrong, both of which produce a guard that reassures
-/// without checking anything:
-///
-/// - `#[cfg_attr(unix, ...)]` is not a compilation guard at all. It applies
-///   another attribute conditionally; the item itself still compiles
-///   everywhere, so a `std::os::unix` use under it still breaks Windows.
-/// - `#[cfg(not(unix))]` MENTIONS the platform while meaning the opposite.
-///   On Windows `not(unix)` is true and `std::os::unix` does not exist, so
-///   accepting it is exactly the failure this test exists to catch. A plain
-///   substring search accepts it, which is how it slipped through: the
-///   negation is stripped before looking.
+/// `#[cfg_attr(unix, ...)]` is not a compilation guard: the item still
+/// compiles everywhere. `#[cfg(not(unix))]` mentions the platform while
+/// meaning the opposite, so negations are stripped before looking.
 fn is_cfg_for(attribute: &str, platform: &str) -> bool {
     if !attribute.starts_with("#[cfg(") {
         return false;
@@ -271,7 +240,7 @@ fn the_guard_recognizes_guarded_and_unguarded_uses() {
     ];
     assert!(is_guarded(&inner, 3, "std::os::unix"));
 
-    // A guard for the OTHER platform does not count.
+    // A guard for the other platform does not count.
     let wrong = vec![
         "#[cfg(windows)]",
         "fn t() {",
@@ -280,10 +249,7 @@ fn the_guard_recognizes_guarded_and_unguarded_uses() {
     ];
     assert!(!is_guarded(&wrong, 2, "std::os::unix"));
 
-    // A NEGATED guard mentions the platform while meaning the opposite. On
-    // Windows `not(unix)` is true and `std::os::unix` does not exist, so
-    // this is precisely the break this test exists to catch - and a plain
-    // substring search accepts it, which is how it went unnoticed.
+    // A negated guard mentions the platform while meaning the opposite.
     let negated = vec![
         "#[cfg(not(unix))]",
         "fn t() {",
@@ -305,7 +271,7 @@ fn the_guard_recognizes_guarded_and_unguarded_uses() {
     ];
     assert!(!is_guarded(&not_windows, 2, "std::os::unix"));
 
-    // Compound predicates that DO enable the code still count.
+    // Compound predicates that do enable the code still count.
     for guard in [
         "#[cfg(all(unix, target_pointer_width = \"64\"))]",
         "#[cfg(any(unix, windows))]",
@@ -360,12 +326,9 @@ const WIN_CHECK: &str = "scripts/win-check.sh";
 
 #[test]
 fn the_windows_cross_check_is_offered_to_developers() {
-    // Not "was it run" - nothing local can know that. What this pins is that
-    // the script still exists, is still runnable, and is still named in the
-    // one place a contributor looks for the list of local gates. The failure
-    // it guards against is the quiet one: the script rots or the line in the
-    // README is tidied away, and the next `cfg`-heavy split breaks Windows
-    // with nothing having asked for the check.
+    // Not "was it run": nothing local can know that. This pins that the
+    // script exists, keeps its flags, and is named in README's list of
+    // local gates.
     let root = workspace_root();
     let script = root.join(WIN_CHECK);
     assert!(

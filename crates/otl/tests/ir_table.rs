@@ -7,11 +7,9 @@ use engine::{BodyMode, ParamType};
 use otl::ops;
 use serde_json::Value;
 
-/// Look up an operation in the BUILT-IN table.
+/// Look up an operation in the built-in table.
 ///
-/// Not `ops::find`, which prefers a synced spec cache if the machine has
-/// one: this file asserts what `build.rs` compiled from the vendored spec,
-/// so it must not depend on the developer's cache directory.
+/// Not `ops::find`, which prefers a synced spec cache if the machine has one.
 fn builtin(name: &str) -> Option<&'static engine::OpSpec> {
     ops::OPS.iter().find(|op| op.name == name)
 }
@@ -129,8 +127,7 @@ fn documents_list_expands_multiple_refs() {
 
 #[test]
 fn no_all_of_op_has_an_empty_param_table() {
-    // Regression guard for the allOf bug: these ops declare params only
-    // through allOf and must not end up with empty tables.
+    // These ops declare params only through allOf.
     for name in [
         "documents.search",
         "documents.search_titles",
@@ -171,10 +168,8 @@ fn ref_and_all_of_wrapped_scalars_resolve_to_scalar_types() {
 
 #[test]
 fn root_level_one_of_marks_the_operation_raw_body_only() {
-    // shares.create constrains via a root-level oneOf(required: documentId
-    // | required: collectionId): exactly one of the two must be present, a
-    // rule key=value assembly cannot express. The operation is therefore
-    // compiled as raw-body-only, with both properties still described.
+    // shares.create requires exactly one of documentId and collectionId (a
+    // root-level oneOf), which key=value assembly cannot express.
     let op = builtin("shares.create").unwrap();
     assert_eq!(op.body_mode, BodyMode::RawJsonOnly);
     assert_eq!(op.param("documentId").unwrap().ty, ParamType::String);
@@ -302,9 +297,7 @@ fn formats_are_compiled_into_the_ir() {
 #[test]
 fn pattern_constraints_are_deliberately_not_compiled() {
     // templates.update `color` declares `pattern: ^#[0-9A-Fa-f]{6}$`.
-    // Validating it would need a regex engine (about a megabyte of binary
-    // for the two pattern constraints in the whole spec), so the value is
-    // left for the server to reject. This test documents that choice.
+    // Validating it would need a regex engine, so the server rejects it.
     let color = builtin("templates.update").unwrap().param("color").unwrap();
     assert!(color.format.is_empty(), "no format facet on color");
     assert_eq!(color.ty, ParamType::String);
@@ -438,9 +431,8 @@ fn operations_without_a_described_response_have_no_response_fields() {
 
 #[test]
 fn most_operations_carry_a_compiled_response_shape() {
-    // Guard against a silent regression that empties the whole column
-    // source (e.g. a pointer typo): the vendored spec describes a response
-    // payload for the large majority of its operations.
+    // The vendored spec describes a response payload for most operations,
+    // so an emptied column source fails here.
     let described = ops::OPS
         .iter()
         .filter(|op| !op.response_fields.is_empty())

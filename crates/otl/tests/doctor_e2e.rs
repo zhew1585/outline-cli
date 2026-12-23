@@ -1,21 +1,10 @@
-//! End-to-end `otl doctor`: the ENVIRONMENT half.
-//!
-//! Config file, instance URL, credential file, the credential a request
-//! would carry, and whether the instance answers. The spec half - which
-//! operation table is in use, and how it differs from the online API
-//! description - is `doctor_spec_e2e.rs`.
+//! End-to-end `otl doctor`: the environment half (config file, instance URL,
+//! credential file, the credential a request would carry, connectivity).
+//! The spec half is `doctor_spec_e2e.rs`.
 //!
 //! Every case runs the real binary against wiremock servers and throwaway
-//! directories (`common::doctor`): no test touches the real network, the
-//! developer's credential file, or their spec cache.
-//!
-//! Two properties get most of the attention here, because they are the ones
-//! a report can get wrong while still looking right:
-//!
-//! 1. **the exit code names the right check**, so a script can act on it;
-//! 2. **a request is made only when it should be** - the mock servers are
-//!    asked how many requests they received, which is the only way to tell
-//!    "skipped" from "silently succeeded".
+//! directories (`common::doctor`). The mocks count the requests they
+//! received, which is how "skipped" is told apart from "silently succeeded".
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -131,19 +120,10 @@ async fn a_rejected_credential_exits_four() {
     );
 }
 
-/// A credential FILE other users can read is exit 2, and nothing is sent.
+/// A credential file other users can read is exit 2, and nothing is sent.
 ///
-/// The invariant is deliberately about the FILE and not about "a compromised
-/// store": `secret_file::read_checked` refuses a widened file on the open
-/// descriptor, so every command - `doctor` included - stops there. A
-/// world-writable DIRECTORY around a sound file is a different case with a
-/// different grade, pinned by
-/// `a_writable_directory_around_a_sound_file_is_a_warning` below.
-///
-/// The environment key is exported ON PURPOSE: without it, "nothing was
-/// sent" would hold simply because there was nothing to send, and the test
-/// would pass even if `doctor` decided to ignore the unusable file. With it,
-/// there IS a usable credential and the run still has to refuse to use one.
+/// The environment key is exported so that "nothing was sent" cannot hold
+/// merely because there was nothing to send.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_over_wide_credential_file_exits_two_before_anything_is_sent() {
@@ -249,8 +229,8 @@ async fn the_report_never_carries_a_credential_or_a_fragment_of_one() {
     );
 }
 
-/// A config file that cannot be parsed is the FIRST thing to fix, so it is
-/// the check that decides the exit code even though later checks fail too.
+/// A config file that cannot be parsed decides the exit code, even though
+/// later checks fail too.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unparsable_config_file_exits_two_from_the_configuration_check() {
     let env = Env::new();
@@ -272,8 +252,7 @@ async fn an_unparsable_config_file_exits_two_from_the_configuration_check() {
         "{configuration}"
     );
     assert_eq!(configuration["exit_code"], Value::from(2));
-    // It is the FIRST check, so it is the one that decided the exit code
-    // even though the instance check failed for the same reason.
+    // It is the first check, so it decided the exit code.
     assert_eq!(report["checks"][0]["check"], Value::from("configuration"));
     assert!(
         configuration["detail"].to_string().contains("line 1"),
@@ -282,16 +261,11 @@ async fn an_unparsable_config_file_exits_two_from_the_configuration_check() {
     assert!(stderr.contains("configuration"), "{stderr}");
 }
 
-/// A world-writable DIRECTORY around a sound 0600 file is a WARNING, the run
+/// A world-writable directory around a sound 0600 file is a warning, the run
 /// exits 0, and the credential in that file is used as usual.
 ///
-/// `require_regular_owned` checks the OPEN descriptor for the
-/// caller's own uid, so another user cannot plant a file this CLI would read;
-/// the file is unreadable to them anyway; and the CLI does not
-/// re-permission an existing directory. What is left is nuisance, not a
-/// confidentiality or integrity failure - and a warning never changes the
-/// exit code, which is right because no other command fails in this state
-/// either.
+/// `require_regular_owned` checks the open descriptor for the caller's own
+/// uid, so another user cannot plant a file this CLI would read.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writable_directory_around_a_sound_file_is_a_warning() {
@@ -314,8 +288,7 @@ async fn a_writable_directory_around_a_sound_file_is_a_warning() {
     let report = parse(&stdout);
     let credentials = check(&report, "credentials");
     assert_eq!(credentials["status"], Value::from("warn"), "{credentials}");
-    // The FILE is fine, and the report says so rather than calling the store
-    // unusable while going on to use it.
+    // The file is fine, and the report says so.
     assert_eq!(credentials["file_usable"], Value::from(true));
     let problem = credentials["directory_problem"]
         .as_str()
@@ -324,10 +297,8 @@ async fn a_writable_directory_around_a_sound_file_is_a_warning() {
         problem.contains("0777"),
         "the actual mode must be reported: {credentials}"
     );
-    // The text has to agree with what the run then DOES: "refusing to use
-    // it" is true of the write path, which is where that sentence comes
-    // from; the read path this check describes does not look at the
-    // directory at all, and `connectivity` below used the file.
+    // "Refusing to use it" is true of the write path only; this read path
+    // used the file.
     assert!(
         !problem.contains("refusing"),
         "the report must not claim a refusal it did not perform: {problem}"
@@ -385,15 +356,13 @@ async fn a_writable_directory_does_not_stop_the_instance_from_being_checked() {
 }
 
 /// An instance that answers 200 with something that is not JSON: exit 1, and
-/// the report must NOT claim the instance could not be reached - it was
-/// reached, and it answered.
+/// the report must not claim the instance could not be reached.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_instance_answering_with_something_other_than_json_exits_one() {
     let api = instance_answering("<html>captive portal</html>").await;
     let env = Env::new();
-    // The instance must be contacted, so this cannot be `--offline`; the
-    // spec source is pointed at a dead port instead, which is a warning and
-    // therefore does not compete for the exit code.
+    // Not `--offline`: the instance must be contacted. A dead spec port is
+    // only a warning, so it does not compete for the exit code.
     let (stdout, stderr, code) =
         run(env.command(Some(&api.uri()), Some("test-key"), &["--spec-url", DEAD])).await;
 
@@ -415,13 +384,9 @@ async fn an_instance_answering_with_something_other_than_json_exits_one() {
     assert_eq!(hits(&api).await, 1);
 }
 
-/// A dangling symlink where the credential file belongs: something IS at
-/// that path, and every read of it fails. The report must not call the path
-/// empty and healthy while the credential check refuses it.
-///
-/// The two checks agree: `permissions()` uses `symlink_metadata` (no link
-/// following) and `read_checked` opens `O_NOFOLLOW`, so a dangling link is
-/// a file problem in both.
+/// A dangling symlink where the credential file belongs is a file problem:
+/// the report must not call the path empty while the credential check
+/// refuses it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dangling_credential_symlink_is_reported_as_a_file_problem() {
@@ -449,7 +414,7 @@ async fn a_dangling_credential_symlink_is_reported_as_a_file_problem() {
         !text.contains("nothing stored yet"),
         "the path is not empty: {text}"
     );
-    // And the two checks agree, which is the whole point.
+    // And the two checks agree.
     assert_eq!(
         check(&report, "credential")["status"],
         Value::from("problem"),
@@ -458,19 +423,17 @@ async fn a_dangling_credential_symlink_is_reported_as_a_file_problem() {
     assert_eq!(hits(&api).await, 0);
 }
 
-/// A credential that cannot be turned into an HTTP header: the request is
-/// never built, so nothing is sent - and the report must not say the
-/// instance answered.
+/// A credential that cannot be turned into an HTTP header: nothing is sent,
+/// and the report must not say the instance answered.
 ///
-/// A newline in `OUTLINE_API_KEY` is the failure mode `INVALID_REQUEST_HINT`
-/// exists for. `auth set-key` refuses such a key, but an exported variable
-/// is not validated, so the probe is where it surfaces.
+/// `auth set-key` refuses a key with a newline, but an exported
+/// `OUTLINE_API_KEY` is not validated, so the probe is where it surfaces.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_that_cannot_be_sent_is_not_reported_as_an_answer() {
     let api = instance(200).await;
     let env = Env::new();
-    // Not `--offline`: the probe has to be attempted for this to be about
-    // the probe. The spec source is a dead port, which is only a warning.
+    // Not `--offline`: the probe has to be attempted. A dead spec port is
+    // only a warning.
     let (stdout, stderr, code) = run(env.command(
         Some(&api.uri()),
         Some("KEY-SECRET-3f1b\nsecond-line"),
@@ -483,8 +446,6 @@ async fn a_credential_that_cannot_be_sent_is_not_reported_as_an_answer() {
     let connectivity = check(&report, "connectivity");
     assert_eq!(connectivity["status"], Value::from("problem"), "{report}");
     assert_eq!(connectivity["exit_code"], Value::from(2));
-    // The two assertions that matter, and the mock is what makes the second
-    // one mean something.
     assert_eq!(connectivity["reachable"], Value::from(false));
     assert_eq!(
         hits(&api).await,
