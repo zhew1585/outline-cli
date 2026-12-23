@@ -1,8 +1,7 @@
 //! `otl api describe <operation>` and operation-level `--help`, end to end.
 //!
-//! Three things are asserted here that a unit test cannot reach: that the
-//! command is answered without configuration, that it sends nothing even
-//! when there IS something to send, and that a table installed by `otl spec
+//! Covers what a unit test cannot reach: no configuration is needed, nothing
+//! is sent even when a request could be, and a table installed by `otl spec
 //! sync` is the one described.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -64,8 +63,6 @@ fn describe_prints_every_request_facet_without_configuration() {
         .iter()
         .find(|param| param["name"] == "id")
         .expect("documents.info takes an `id`");
-    // The whole point of the command: a caller that has never seen the
-    // Outline documentation can now name the parameter and its type.
     assert_eq!(id["type"], "string");
     for facet in [
         "required",
@@ -182,8 +179,7 @@ fn describe_flags_an_operation_the_generic_client_cannot_call() {
     );
 }
 
-/// Gap 3: this used to print the generic `otl api` help - authoritative
-/// looking text about something else entirely.
+/// `otl api <operation> --help` describes that operation, not `otl api`.
 #[test]
 fn operation_level_help_describes_that_operation() {
     let (from_help, _, code) = run(&mut otl(), &["api", "documents.info", "--help"]);
@@ -234,7 +230,7 @@ fn help_on_a_reserved_word_prints_the_command_help() {
 }
 
 /// An unknown name must not be answered with plausible text about
-/// something else - that is the failure mode this story exists for.
+/// something else.
 #[test]
 fn help_on_an_unknown_operation_is_an_error_not_a_generic_help() {
     let (stdout, stderr, code) = run(&mut otl(), &["api", "documents.inf", "--help"]);
@@ -271,23 +267,17 @@ fn describe_needs_exactly_one_operation() {
         .stdout(predicate::str::is_empty());
 }
 
-/// The alias has to be an alias in BOTH directions.
-///
 /// `otl api describe documents.info id=x` is a usage error, so the `--help`
-/// spelling of the same mistake must be one too - it used to succeed and
-/// silently discard `id=x`, which is this story's own defect wearing the
-/// flag's clothes. Neither of the two suites above catches it, because both
-/// exercise the paths WITHOUT `--help`, and the alias short-circuits ahead
-/// of them.
+/// spelling of the same mistake must be one too rather than silently
+/// discarding `id=x`.
 #[test]
 fn operation_level_help_refuses_what_describe_refuses() {
     let (stdout, stderr, code) = run(&mut otl(), &["api", "documents.info", "--help", "id=x"]);
     assert_eq!(code, 2, "stdout: {stdout:.200}");
     assert!(stdout.is_empty(), "answered anyway: {stdout:.200}");
     assert!(stderr.contains("no further arguments"), "{stderr}");
-    // The message names what was actually typed, not a bare reserved word:
-    // "`otl api documents.info` sends no request" would be false of the
-    // command that name usually spells.
+    // The message names what was typed, not `otl api documents.info`, which
+    // does send a request.
     assert!(stderr.contains("--help"), "{stderr}");
 
     for flag in ["--no-validate", "--show-server-message"] {
@@ -323,12 +313,9 @@ fn describe_rejects_request_flags() {
     }
 }
 
-/// The no-phone-home rule, sharp version: a credential and an instance ARE
-/// configured, so there is something to send. The mock still has to receive
-/// nothing.
-///
-/// The control call at the end is what makes this assertion sensitive: it
-/// proves the fixture would have recorded a request had one been made.
+/// With a credential and an instance configured, discovery still sends
+/// nothing. The control call at the end proves the mock would have recorded
+/// a request.
 #[tokio::test(flavor = "multi_thread")]
 async fn discovery_sends_nothing_even_when_it_could() {
     let server = MockServer::start().await;
@@ -366,7 +353,7 @@ async fn discovery_sends_nothing_even_when_it_could() {
         "a discovery command reached the network"
     );
 
-    // Control: the same environment DOES send a request when asked to.
+    // Control: the same environment does send a request when asked to.
     let uri = uri.clone();
     tokio::task::spawn_blocking(move || {
         let mut cmd = Command::cargo_bin("otl").unwrap();
@@ -420,9 +407,6 @@ fn document(operation: &str, summary: &str, enum_value: &str) -> String {
 }
 
 /// [`document`], with the parameter's prose chosen by the caller.
-///
-/// The prose is the only NEW third-party string this story's IR bump adds,
-/// so the hostile fixtures need to be able to aim at it specifically.
 fn described(operation: &str, summary: &str, enum_value: &str, description: &str) -> String {
     format!(
         r#"{{"openapi":"3.0.0","paths":{{"/{operation}":{{"post":{{
@@ -435,9 +419,7 @@ fn described(operation: &str, summary: &str, enum_value: &str, description: &str
     )
 }
 
-/// If `describe` answered from the built-in table while the call path
-/// dispatched from the synced one, it would be handing out a contract for
-/// an operation that is not the one about to be called.
+/// `describe` answers from the same table the call path dispatches from.
 #[test]
 fn describe_answers_from_the_effective_table_not_the_built_in_one() {
     let cache = synced(&document("things.info", "Brand new endpoint", "also-ok"));
@@ -453,8 +435,7 @@ fn describe_answers_from_the_effective_table_not_the_built_in_one() {
     assert_eq!(mode["name"], "mode");
     assert_eq!(mode["required"], true, "{mode}");
 
-    // And an operation only the BUILT-IN table has is gone, exactly as it is
-    // for the call path: a sync replaces the table, it does not merge.
+    // A sync replaces the table, it does not merge.
     let (_, stderr, code) = run(
         &mut synced_otl(cache.path()),
         &["api", "describe", "documents.info"],
@@ -463,9 +444,8 @@ fn describe_answers_from_the_effective_table_not_the_built_in_one() {
     assert!(stderr.contains("unknown API operation"), "{stderr}");
 }
 
-/// A document this CLI did not write may legally declare an operation named
-/// `describe`. The reserved word wins - discovery must not disappear -
-/// but it says so rather than shadowing silently.
+/// A synced operation named like a reserved word loses to the reserved word,
+/// with a warning.
 #[test]
 fn an_operation_named_like_a_reserved_word_is_reported_not_hidden() {
     let cache = synced(&document(
@@ -482,14 +462,9 @@ fn an_operation_named_like_a_reserved_word_is_reported_not_hidden() {
         stderr.contains("reserved") && stderr.contains("describe"),
         "no collision warning: {stderr:?}"
     );
-    // The reserved command still ran, and it can even describe the
-    // operation it is shadowing.
     let contract: Value = serde_json::from_str(&stdout).expect("json");
     assert_eq!(contract["operation"], "describe");
 
-    // `list` is the other reserved word and shares the policy, so it is
-    // asserted rather than assumed - a shared helper is exactly the kind of
-    // thing that gets called from one branch and not the other.
     let listed = synced(&document("list", "A resource called list", "also-ok"));
     let (stdout, stderr, code) = run(&mut synced_otl(listed.path()), &["api", "list"]);
     assert_eq!(code, 0, "{stderr}");
@@ -500,7 +475,7 @@ fn an_operation_named_like_a_reserved_word_is_reported_not_hidden() {
     let rows: Value = serde_json::from_str(&stdout).expect("json");
     assert_eq!(rows[0]["name"], "list", "{rows}");
 
-    // The ordinary case says nothing: no warning without a collision.
+    // No warning without a collision.
     let quiet = synced(&document("things.info", "Ordinary", "also-ok"));
     for args in [vec!["api", "describe", "things.info"], vec!["api", "list"]] {
         let (_, stderr, code) = run(&mut synced_otl(quiet.path()), &args);
@@ -512,10 +487,8 @@ fn an_operation_named_like_a_reserved_word_is_reported_not_hidden() {
     }
 }
 
-/// Spec text is third-party text, and this output is aimed at a program
-/// that will feed it to a language model. `U+200F` (RIGHT-TO-LEFT MARK)
-/// passes the compiler's own check, so if the sink did not scrub it, it
-/// would arrive verbatim in both states.
+/// Spec text is third-party, so output scrubs the hazards the spec compiler
+/// lets through, such as `U+200F` (RIGHT-TO-LEFT MARK).
 #[test]
 fn third_party_text_reaches_stdout_scrubbed_in_both_paths() {
     let hostile = "\u{200f}reordered";
@@ -523,8 +496,7 @@ fn third_party_text_reaches_stdout_scrubbed_in_both_paths() {
         "things.info",
         "safe \\u200f summary",
         "bad\\u200fvalue",
-        // Every hazard class the compiler's own table does NOT cover, in the
-        // one string this story newly compiles into the IR.
+        // Every hazard class the compiler does not strip.
         "prose \\u200f\\u200e\\u061c\\u206a\\u00ad\\u180e\\u200b end",
     ));
     for args in [
@@ -544,10 +516,7 @@ fn third_party_text_reaches_stdout_scrubbed_in_both_paths() {
         }
         assert!(!stdout.contains(hostile), "{args:?}: {stdout:?}");
     }
-    // Control, and the whole reason this test means anything: the mark
-    // really is in the compiled table on disk. Without this the assertions
-    // above would pass just as well against a document that never carried
-    // it - which is how a scrub test goes quiet.
+    // Control: the hazards really are in the compiled table on disk.
     let compiled = std::fs::read(cache.path().join("ir-cache.bin")).unwrap();
     for hazard in [
         '\u{200f}', '\u{200e}', '\u{061c}', '\u{206a}', '\u{00ad}', '\u{180e}',
@@ -560,8 +529,7 @@ fn third_party_text_reaches_stdout_scrubbed_in_both_paths() {
             "the compiler dropped {hazard:?} itself: this test proves nothing about the sink"
         );
     }
-    // And the prose really did reach the IR, so "no hazard on stdout" is not
-    // just "no prose on stdout".
+    // Control: the prose itself reaches stdout.
     let (stdout, _, _) = run(
         &mut synced_otl(cache.path()),
         &["api", "describe", "things.info"],

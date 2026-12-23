@@ -1,14 +1,11 @@
 //! Golden-file test for `otl doctor`'s human rendering.
 //!
-//! Per project rule, all output rendering is covered by golden files.
 //! Regenerate with: `OTL_UPDATE_GOLDEN=1 cargo test -p outline-cli --test
 //! doctor_golden` (then review the diff by eye before committing).
 //!
-//! The report here is SYNTHETIC. A real one names the machine's credential
-//! path, its operation count and its clock, so a golden file over real
-//! output would pin the developer's environment instead of the layout - and
-//! it is the layout (status column, indentation, the closing verdict) that a
-//! golden file is good at protecting.
+//! The report is synthetic: a real one names the machine's credential path,
+//! operation count and clock, which would pin the environment instead of the
+//! layout.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -43,8 +40,7 @@ fn assert_golden(rendered: &str, golden_name: &str) {
 }
 
 /// A report with every status, a multi-line detail, and a value carrying
-/// terminal escapes and a newline - so the golden file records both the
-/// layout and the scrub.
+/// terminal escapes and a newline.
 fn mixed_report() -> Report {
     Report {
         checks: vec![
@@ -78,9 +74,8 @@ fn mixed_report() -> Report {
             Check::new(
                 "local-spec",
                 Status::Warn,
-                // A hostile value, as a cache's provenance record or a
-                // server message could carry: it must reach the terminal
-                // inert and on one line.
+                // A hostile value: it must reach the terminal inert and on
+                // one line.
                 "the synced spec cache was discarded\u{1b}]52;c;cGF3bmVk\u{7}",
             )
             .detailed([
@@ -116,9 +111,8 @@ fn the_human_report_matches_its_golden_file() {
     assert_golden(&report.lines().join("\n"), "doctor_report.txt");
 }
 
-/// The golden file is evidence for the two properties that matter most, so
-/// they are also asserted directly: a reviewer regenerating the file by
-/// mistake would otherwise bless an escape sequence.
+/// The scrub is also asserted directly, so regenerating the golden file by
+/// mistake cannot bless an escape sequence.
 #[test]
 fn the_golden_rendering_is_inert_and_one_line_per_entry() {
     let lines = mixed_report().lines();

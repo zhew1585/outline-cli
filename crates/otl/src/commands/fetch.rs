@@ -72,11 +72,7 @@ pub struct FetchArgs {
     id: String,
 }
 
-/// One resource, and which output rule its payload falls under.
-///
-/// The distinction is not cosmetic: [`output::emit_server`] must round-trip
-/// what the server said, and [`output::emit_authored`] must scrub what this
-/// CLI wrote around it.
+/// One resource, tagged with the output rule its payload falls under.
 enum Payload {
     /// The server's own payload, or a wrapper whose keys are literals here
     /// and whose values are that payload unchanged.
@@ -95,9 +91,7 @@ pub fn run(args: &FetchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
         Resource::Collection => {
             let collection = session.call_data(COLLECTION_INFO, &[pair("id", &id)])?;
             let documents = session.call_data(COLLECTION_DOCUMENTS, &[pair("id", &id)])?;
-            // Two server payloads under two literal keys: nothing foreign is
-            // authored into this object, and scrubbing it would rewrite the
-            // documents a caller diffs.
+            // Two server payloads under literal keys, so still verbatim.
             Payload::Server(json!({ "collection": collection, "documents": documents }))
         }
         Resource::User if is_current_user(&id) => {
@@ -108,15 +102,13 @@ pub fn run(args: &FetchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
         Resource::Attachment => {
             let signed_url =
                 session.call_redirect_location(ATTACHMENT_REDIRECT, &[pair("id", &id)])?;
-            // `id` is echoed back from the command line - or extracted from
-            // a URL that came out of a server document - so this object is
-            // authored here and carries foreign text.
+            // `id` is echoed from the command line or a URL, so this is authored.
             Payload::Authored(json!({ "id": id, "signedUrl": signed_url }))
         }
     };
     match payload {
         Payload::Server(value) => output::emit_server(&value, mode),
-        Payload::Authored(value) => output::emit_authored(&value, mode),
+        Payload::Authored(value) => output::emit_authored(&value),
     }
 }
 
@@ -148,7 +140,6 @@ fn extract_id(raw: &str) -> Result<String, CliError> {
     url.path_segments()
         .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
         .map(str::to_string)
-        .filter(|id| !id.is_empty())
         .ok_or_else(|| CliError::usage(anyhow!("the resource URL contains no identifier")))
 }
 

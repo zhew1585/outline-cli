@@ -1,46 +1,17 @@
-//! What reading a spec and loading a cache may allocate, asserted rather
-//! than argued.
+//! What reading a spec and loading a cache may allocate, measured with a
+//! heap profiler.
 //!
-//! # What is inside the measurement, and what is not
+//! Each case measures the library path the command runs, including the input
+//! buffer: the document `String` stays live for the whole compile. The
+//! process baseline (binary, allocator arena) is not included, so these
+//! numbers sit below the command's RSS by a roughly constant amount.
 //!
-//! Each case measures the library path the command runs, INCLUDING the
-//! input buffer: a document is read from a file inside the profiler
-//! window, because a 16 MiB `String` held for the duration of the compile
-//! is a real part of the peak, and leaving it outside made an earlier
-//! version of this file report about a fifth of the truth.
-//!
-//! Not included: the process itself - the binary, the allocator's arena,
-//! whatever ran before `main`. These numbers are therefore lower than the
-//! RSS of the equivalent command by a roughly constant amount, and they do
-//! not replace it. For scale, measured with `/usr/bin/time -l` at the time
-//! of writing, `spec sync --spec` peaks at 6.9 MB RSS on the vendored
-//! spec, 29.2 MB on a 16 MiB document whose bulk is an ignored key, and
-//! 46.1 MB on the worst shape the budget accepts (16 MiB of long strings).
-//! The gap to the figures below is the process baseline, about 13 MB.
-//! Bounded and small; the assertions cover the parts this code controls.
-//!
-//! Every bound this story claims about memory has been about ALLOCATION,
-//! and every time it was written as prose arithmetic it was wrong - twice
-//! by a factor, once by a whole missing term. So the claims live here now,
-//! measured with a heap profiler, and the module docs elsewhere point at
-//! this file instead of doing sums.
-//!
-//! # How to read a failure
-//!
-//! A failure means the peak moved. That is not automatically a bug: adding
-//! a legitimate buffer moves it too. It means the number in the assertion
-//! and the reasoning next to it have to be revisited together - which is
-//! the point, because the alternative is a comment that quietly stops
-//! being true.
-//!
-//! # Why one test function
+//! A failure means the peak moved, which a legitimate buffer also does:
+//! revisit the bound and the reasoning beside it together.
 //!
 //! `dhat` allows one profiler at a time and the harness runs tests in
-//! parallel, so all the measurements share a single `#[test]`. Each one
-//! runs under its OWN profiler instance, started after its input has been
-//! built: `max_bytes` is a running peak, so a measurement only means
-//! something if the counter starts at zero and the setup is outside the
-//! window.
+//! parallel, so every measurement shares one `#[test]`. Each runs under its
+//! own profiler, started after its input is built.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -63,8 +34,7 @@ const DOCUMENT_LIMIT: usize = engine::fetch::MAX_DOCUMENT_BYTES as usize;
 /// Peak heap allocated by `work`, in bytes.
 ///
 /// The profiler is created here, so the count starts at zero and covers
-/// exactly this closure - which is why a document has to be READ inside it
-/// (see [`peak_of_compiling`]).
+/// exactly this closure.
 fn peak_of(work: impl FnOnce()) -> usize {
     let profiler = dhat::Profiler::builder().testing().build();
     work();
@@ -74,8 +44,7 @@ fn peak_of(work: impl FnOnce()) -> usize {
 }
 
 /// Peak heap for reading a document and compiling it, which is what
-/// `spec sync --spec` does. The read is inside the window: the document
-/// `String` stays live for the whole compile and belongs to the peak.
+/// `spec sync --spec` does.
 fn peak_of_compiling(path: &Path, expect_ok: bool) -> usize {
     let path = path.to_path_buf();
     peak_of(move || {
@@ -125,9 +94,8 @@ fn record(bytes: &[u8], body: &mut Vec<u8>) {
 fn parsing_and_loading_stay_within_their_bounds() {
     let mut report = Vec::new();
 
-    // 1. The measured 367 MB case: a 16 MiB document whose bulk sits under
-    //    a key the compiler never reads. It must cost almost nothing now,
-    //    because an unread key is parsed straight into `IgnoredAny`.
+    // 1. A 16 MiB document whose bulk sits under a key the compiler never
+    //    reads. An unread key is parsed straight into `IgnoredAny`.
     let inputs = TempDir::new().unwrap();
     let filler = vec!["0"; DOCUMENT_LIMIT / 2 - 100].join(",");
     let ignored_key = inputs.path().join("ignored-key.json");
@@ -152,7 +120,7 @@ fn parsing_and_loading_stay_within_their_bounds() {
         mib(peak)
     );
 
-    // 2. The same bulk under a key the compiler DOES read: refused while
+    // 2. The same bulk under a key the compiler does read: refused while
     //    parsing, so the tree is never finished.
     let expanding = inputs.path().join("expanding.json");
     fs::write(&expanding, format!(r#"{{"paths":{{"/a.b":[{filler}]}}}}"#)).unwrap();
@@ -167,11 +135,9 @@ fn parsing_and_loading_stay_within_their_bounds() {
         mib(peak)
     );
 
-    // 2b. The worst document the budget ACCEPTS: long strings, which cost
-    //     about what they cost on the wire, so the charge never trips and
-    //     the whole tree is built. This is the largest legitimate-shaped
-    //     document that can get through, and therefore the number that
-    //     matters more than the refused case above.
+    // 2b. The worst document the budget accepts: long strings cost about
+    //     what they cost on the wire, so the charge never trips and the
+    //     whole tree is built.
     let long_strings = inputs.path().join("long-strings.json");
     {
         let value = "x".repeat(4096);
@@ -218,8 +184,7 @@ fn parsing_and_loading_stay_within_their_bounds() {
 
     // 4. A cache declaring the maximum number of minimal operations: 82 KB
     //    of file, and the table's own Vec is the largest thing in it. That
-    //    Vec is now charged against the footprint budget before it is
-    //    reserved.
+    //    Vec is charged against the footprint budget before it is reserved.
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("ir-cache.bin");
     let mut body = Vec::new();
@@ -252,19 +217,12 @@ fn parsing_and_loading_stay_within_their_bounds() {
         mib(peak)
     );
 
-    // 5. The worst single record, hand-encoded: EVERY nested container
+    // 5. The worst single record, hand-encoded: every nested container
     //    lies about its length, so each one reserves serde's per-container
-    //    cap at the same time. This is the shape the prose
-    //    bound kept mis-counting, and the shape the FIRST version of this
-    //    test failed to build - its outer container was honest, so it
-    //    measured a cheaper case than its own comment claimed.
-    //
-    //    Mechanism worth keeping written down: bincode's serde bridge
-    //    charges its byte budget for what it CONSUMES and never calls
-    //    `claim_container_read`, while serde's `Vec` reserves
-    //    `min(declared, 1 MiB / size_of::<T>())` on its own. The two are
-    //    independent, so the reservation happens once per nesting level
-    //    however small the record is.
+    //    cap at the same time. bincode's serde bridge charges its budget
+    //    for bytes consumed and never calls `claim_container_read`, while
+    //    serde's `Vec` reserves `min(declared, 1 MiB / size_of::<T>())` on
+    //    its own, so the reservation happens once per nesting level.
     //
     //    bincode `standard()`: a varint below 251 is one byte, 251 marks a
     //    u16, 252 a u32. An empty `ParamSpec` is eight zero bytes (empty
@@ -274,7 +232,7 @@ fn parsing_and_loading_stay_within_their_bounds() {
     let mut fat = Vec::new();
     fat.extend_from_slice(&[0, 0, 0, 0]); // four empty strings
     fat.push(0); // body_mode variant
-                 // The OUTER container claims a billion parameters.
+                 // The outer container claims a billion parameters.
     fat.push(252);
     fat.extend_from_slice(&1_000_000_000u32.to_le_bytes());
     for _ in 0..honest_fill - 1 {
@@ -284,12 +242,9 @@ fn parsing_and_loading_stay_within_their_bounds() {
     fat.extend_from_slice(&[0, 0, 0, 0]); // name, ty, required, nullable
     fat.push(252);
     fat.extend_from_slice(&1_000_000_000u32.to_le_bytes());
-    // ...and so does `response_fields`, the THIRD container, which the IR
-    // gained after this fixture was written. A container missing from the
-    // fixture is a reservation nobody measures, so the count in
-    // `bounded.rs` and the lies here have to be kept in step. (The decoder
-    // fails inside `params` before it reaches this one, but it is what the
-    // record declares, and the next field to arrive belongs here too.)
+    // ...and so does `response_fields`. The decoder fails inside `params`
+    // first, but a container missing from the fixture is a reservation
+    // nobody measures: keep this in step with the count in `bounded.rs`.
     fat.push(252);
     fat.extend_from_slice(&1_000_000_000u32.to_le_bytes());
     assert!(
@@ -326,12 +281,10 @@ fn parsing_and_loading_stay_within_their_bounds() {
         mib(peak)
     );
 
-    // 5c. The other reachable shape: a COMPLETE parameter list (so
-    //     decoding gets past it) followed by a lying `response_fields`.
-    //     This is what says the reservations are bounded by the DEPTH of
-    //     the path being decoded, not by how many containers the type has:
-    //     a lying container never completes, so the one after it is never
-    //     reached, and the two shapes below bracket the real worst case.
+    // 5c. A complete parameter list followed by a lying `response_fields`.
+    //     A lying container never completes, so the one after it is never
+    //     reached: reservations are bounded by the depth of the decoded
+    //     path, not by how many containers the type has.
     let mut complete = Vec::new();
     complete.extend_from_slice(&[0, 0, 0, 0]); // four empty strings
     complete.push(0); // body_mode
@@ -366,11 +319,8 @@ fn parsing_and_loading_stay_within_their_bounds() {
         mib(peak)
     );
 
-    // 5b. The COMBINATION, which is the actual worst case for the loader:
-    //     the table's own Vec at full size AND that record being decoded
-    //     inside it. Neither test covered this, so the largest number
-    //     either of them could report was smaller than what the loader can
-    //     really hold at once.
+    // 5b. The loader's actual worst case: the table's own Vec at full size
+    //     and the worst record being decoded inside it.
     let mut combined = Vec::new();
     record(
         &bincode::serde::encode_to_vec(&meta, bincode::config::standard()).unwrap(),

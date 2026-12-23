@@ -1,25 +1,17 @@
 //! Where credentials live, and which profile they belong to.
 //!
-//! Paths always go through `directories`, never through hand-built
-//! `$HOME/...` strings: assuming one layout is one of this project's
-//! explicit anti-patterns.
+//! Paths go through `directories`, never hand-built `$HOME/...` strings.
 
 use std::env;
 use std::path::PathBuf;
 
 use crate::auth::error::StoreError;
 
-/// Environment variable that overrides the whole configuration directory.
-///
-/// Exists so that tests (and containers with an unusual layout) can point
-/// the credential file somewhere else without touching `HOME`.
+/// Environment variable that overrides the whole configuration directory,
+/// for tests and unusual container layouts.
 pub const ENV_CONFIG_DIR: &str = "OUTLINE_CONFIG_DIR";
 
 /// Environment variable naming the active profile.
-///
-/// Kept here, minimal and local, on purpose: the full configuration and
-/// profile system is owned elsewhere, and this module only needs the name
-/// under which to file a set of credentials.
 pub const ENV_PROFILE: &str = "OUTLINE_PROFILE";
 
 /// Profile used when none is named.
@@ -28,8 +20,8 @@ pub const DEFAULT_PROFILE: &str = "default";
 /// Directory name under the platform configuration root.
 pub const APP_DIR_NAME: &str = "outline-cli";
 
-/// Credential file name. Deliberately separate from `config.toml`: config
-/// can be shared or committed, credentials never can.
+/// Credential file name. Separate from `config.toml`, which can be shared
+/// or committed.
 pub const CREDENTIALS_FILE_NAME: &str = "credentials.toml";
 
 /// Lock file guarding token refresh (advisory lock, same directory).
@@ -42,7 +34,7 @@ pub const FILE_MODE: u32 = 0o600;
 /// Permission bits the credential directory is created with. Unix only.
 pub const DIR_MODE: u32 = 0o700;
 
-/// Permission bits that must NOT be set on the credential file: anything
+/// Permission bits that must not be set on the credential file: anything
 /// granting group or other access. Unix only.
 pub const FORBIDDEN_MODE_BITS: u32 = 0o077;
 

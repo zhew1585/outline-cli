@@ -1,14 +1,9 @@
 //! `otl spec sync` and `otl spec reset` - the spec lifecycle commands.
 //!
-//! `sync` is the ONLY code path in the CLI that fetches or parses an
-//! OpenAPI document at run time. It compiles the document once and stores
-//! the resulting IR as a bincode cache; every later command deserializes
-//! that cache instead of parsing anything, so new endpoints are usable
-//! immediately without a CLI release and without a startup cost.
-//!
-//! Nothing here ever runs on its own: the CLI performs no update check and
-//! no background fetch (no phone home). A sync happens when, and only
-//! when, the user types it.
+//! `sync` is the only code path that fetches or parses an OpenAPI document
+//! at run time. It compiles the document once into a bincode IR cache that
+//! later commands load instead. Nothing here runs unless the user types it:
+//! the CLI never phones home.
 
 use std::collections::HashSet;
 use std::fs;
@@ -29,10 +24,7 @@ use crate::render::OutputMode;
 use crate::spec::{self, cache, openfile};
 use crate::stdio;
 
-/// Total timeout for fetching a spec document.
-///
-/// Longer than an API call: this is a several-megabyte document from a
-/// CDN, on a command the user is watching.
+/// Total timeout for fetching a spec document, which is several megabytes.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long a `--spec` open may take before it is treated as a file that
@@ -42,14 +34,11 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest list of changed operation names printed in human output.
 const MAX_LISTED_CHANGES: usize = 8;
 
-/// Source label recorded in the cache for a local document.
-///
-/// A filesystem path is deliberately NOT stored: it can name a home
-/// directory or a private checkout, and the cache is a plain file.
+/// Source label recorded in the cache for a local document. The path is not
+/// stored because it can name a private directory.
 const LOCAL_SOURCE: &str = "local file";
 
-/// Source label for a URL whose origin could not be determined. Cannot
-/// happen for a URL the fetch accepted, but the record must say something.
+/// Source label for a URL whose origin could not be determined.
 const UNKNOWN_SOURCE: &str = "unknown origin";
 
 /// Arguments for `otl spec`.
@@ -145,15 +134,9 @@ fn run_reset(mode: OutputMode) -> Result<(), CliError> {
 
 /// Read the document to compile, and say where it came from.
 ///
-/// The returned label is what goes into the cache: an origin for a URL
-/// (never the full URL, which may carry a token in its query) and a fixed
-/// placeholder for a file (never its path).
-///
-/// For a fetched document the origin is the one that ANSWERED, not the one
-/// that was asked. A redirect can move the answer to another host, and
-/// `source` is the only signal a user has for "who wrote these endpoint
-/// definitions" - recording the host that merely pointed elsewhere would
-/// make that signal a lie.
+/// The returned label goes into the cache: the origin that answered (after
+/// any redirect) for a URL, never the full URL, which may carry a token, and
+/// a fixed placeholder for a file.
 fn load_document(args: &SyncArgs) -> Result<(String, Source, String), CliError> {
     if let Some(path) = &args.spec_file {
         let document = read_local(path)?;
@@ -166,14 +149,11 @@ fn load_document(args: &SyncArgs) -> Result<(String, Source, String), CliError> 
 /// Fetch a document from `url` (or the upstream source), and say who
 /// answered.
 ///
-/// The ONE place this crate fetches an OpenAPI document. `otl doctor` calls
-/// [`upstream_table`], which calls this, rather than reaching for the
-/// fetcher itself: `tests/no_phone_home.rs` confines `fetch_document` and
-/// `UPSTREAM_SPEC_URL` to this file, and keeping both commands behind one
-/// function is what lets that confinement stay unchanged.
+/// The one place this crate fetches an OpenAPI document;
+/// `tests/no_phone_home.rs` confines `fetch_document` and
+/// `UPSTREAM_SPEC_URL` to this file.
 fn fetch_remote(url: Option<&str>) -> Result<(String, String), CliError> {
     let url = url.unwrap_or(spec::UPSTREAM_SPEC_URL);
-    // Announced on stderr, not stdout: stdout is data.
     stdio::write_diagnostic_line("fetching the OpenAPI document...");
     let fetched =
         fetch::fetch_document(url, MAX_DOCUMENT_BYTES, FETCH_TIMEOUT).map_err(map_fetch_error)?;
@@ -185,12 +165,8 @@ fn fetch_remote(url: Option<&str>) -> Result<(String, String), CliError> {
     Ok((fetched.text, label))
 }
 
-/// What the online API declares, for `otl doctor`'s drift report.
-///
-/// Names only - never a `CompiledOp`, a schema or a parameter: the report
-/// answers "which operations does the online API have that this CLI does
-/// not, and which does it still offer that upstream has withdrawn or
-/// deprecated", and nothing else about the document needs to leave here.
+/// The operation names the online API declares, for `otl doctor`'s drift
+/// report.
 #[derive(Debug, Clone)]
 pub struct UpstreamTable {
     /// Origin that answered, as recorded in a cache (never a full URL).
@@ -203,16 +179,11 @@ pub struct UpstreamTable {
     pub deprecated: Vec<String>,
 }
 
-/// Fetch and compile the online document WITHOUT writing a cache.
+/// Fetch and compile the online document without writing a cache, for
+/// `otl doctor`.
 ///
-/// `otl doctor` reports a comparison; it must not change what the next
-/// command dispatches from. Nothing here touches the cache - that is
-/// `otl spec sync`'s job, and the doctor's report names it as the remedy.
-///
-/// The document is treated exactly as `spec sync` treats it: compiled by
-/// the same compiler and then re-validated through [`spec::validate_ops`],
-/// so every name this returns has passed the same safety rules a cached
-/// table has to pass before it may be printed.
+/// The names pass [`spec::validate_ops`], the same rules a cached table must
+/// pass before it is printed.
 pub fn upstream_table(url: Option<&str>) -> Result<UpstreamTable, CliError> {
     let (document, source) = fetch_remote(url)?;
     let compiled = compile_document(&document, Source::Remote)?;
@@ -232,13 +203,8 @@ pub fn upstream_table(url: Option<&str>) -> Result<UpstreamTable, CliError> {
 }
 
 /// Read a local document, refusing anything that is not a plain file of
-/// plausible size.
-///
-/// The file type is checked BEFORE opening: opening a FIFO blocks until a
-/// writer appears, which no read cap can interrupt, and a directory or
-/// device node has no useful content either. Then the size is checked
-/// (cheap rejection) and the read itself is bounded too, so a file that
-/// grows in between cannot exhaust memory.
+/// plausible size. The read is bounded too, in case the file grows after
+/// the size check.
 fn read_local(path: &Path) -> Result<String, CliError> {
     let file = open_regular(path)?;
     let mut raw = String::new();
@@ -254,17 +220,10 @@ fn read_local(path: &Path) -> Result<String, CliError> {
 
 /// Open a path only if it is a regular file of plausible size.
 ///
-/// The type is checked before AND after opening. Before, because opening a
-/// FIFO blocks until a writer appears and no read cap can interrupt that;
-/// after, through the open handle, so a path swapped between the two calls
-/// cannot slip something else past the first check.
-///
-/// The open itself runs under a watchdog, because those two checks leave a
-/// window: a path that is a regular file when it is examined and a FIFO
-/// when it is opened would block forever, and the handle check would never
-/// get to run. A blocking open is reported as an error instead. (The
-/// alternative, `O_NONBLOCK`, needs a platform-specific flag value and
-/// therefore a `libc` dependency for one call.)
+/// The type is checked before opening, because opening a FIFO blocks until
+/// a writer appears, and again through the handle, so a swapped path is
+/// caught. The open runs under a watchdog to cover a swap to a FIFO between
+/// the two.
 fn open_regular(path: &Path) -> Result<fs::File, CliError> {
     let not_regular = || {
         CliError::usage(anyhow!(
@@ -274,9 +233,7 @@ fn open_regular(path: &Path) -> Result<fs::File, CliError> {
             path.display()
         ))
     };
-    // Follows symlinks (a symlink to a regular file is fine) but reports
-    // the TYPE of the target, which is what keeps the open below from
-    // blocking on a pipe.
+    // Follows symlinks, so this is the target's type.
     let expected = fs::metadata(path).map_err(|error| read_error(path, error))?;
     if !expected.is_file() {
         return Err(not_regular());
@@ -286,10 +243,7 @@ fn open_regular(path: &Path) -> Result<fs::File, CliError> {
     }
     let file = openfile::open_with_timeout(path, OPEN_TIMEOUT)
         .map_err(|error| open_error(path, &error))?;
-    // Re-checked through the open handle by IDENTITY, the same way the
-    // cache path does it. A type comparison would accept a path swapped
-    // for a DIFFERENT regular file between the two calls, which is exactly
-    // what this claims to catch.
+    // Re-checked by identity, so a swap to another regular file is caught.
     let opened = file.metadata().map_err(|error| read_error(path, error))?;
     if !opened.is_file() || !openfile::is_same_file(&expected, &opened) {
         return Err(not_regular());
@@ -339,17 +293,13 @@ fn compile_document(
 fn compile(document: &str, source: Source) -> Result<Vec<OpSpec>, CliError> {
     let compiled = compile_document(document, source)?;
     let ops = spec::to_ir(&compiled);
-    // Belt and braces: the compiler already enforces these rules, and the
-    // cache loader enforces them again on the way back in.
+    // The compiler already enforces these rules; this is belt and braces.
     spec::validate_ops(&ops).map_err(|reason| compile_error(&reason, source))?;
     Ok(ops)
 }
 
-/// Classify an unusable document.
-///
-/// A file the user named is a usage error (exit 2), like an invalid
-/// `--body` file. A fetched document is the remote source's fault, not the
-/// invocation's, so it is a generic failure (exit 1).
+/// Classify an unusable document: a usage error (exit 2) for a file the
+/// user named, a generic failure (exit 1) for a fetched one.
 fn compile_error(reason: &str, source: Source) -> CliError {
     let message = anyhow!("the OpenAPI document cannot be used: {reason}");
     match source {
@@ -358,8 +308,7 @@ fn compile_error(reason: &str, source: Source) -> CliError {
     }
 }
 
-/// A cache that cannot be written or deleted is a generic failure: the
-/// command did not do what it said, and no fallback applies.
+/// A cache that cannot be written or deleted is a generic failure.
 fn cache_write_error(error: cache::CacheError) -> CliError {
     let remedy = error.remedy();
     CliError::failure(anyhow!("{error}.\n{remedy}"))
@@ -367,11 +316,8 @@ fn cache_write_error(error: cache::CacheError) -> CliError {
 
 /// A failed store during `spec sync`.
 ///
-/// Two of these are really verdicts on the DOCUMENT rather than on the
-/// filesystem - it declares more than the cache format can hold - so they
-/// are classified like any other unusable document: the user's own file is
-/// a usage error, a fetched one is the source's fault. Everything else is
-/// a plain failure to write.
+/// A document too big for the cache format is classified like any other
+/// unusable document. Everything else is a plain failure to write.
 fn store_error(error: cache::CacheError, source: Source) -> CliError {
     let about_the_document = matches!(
         error,
@@ -409,8 +355,8 @@ fn emit(report: &Report, mode: OutputMode) -> Result<(), CliError> {
 
 /// Report for a document whose hash already matches the cache.
 ///
-/// Returns `None` when there is no usable cache to compare against - a
-/// damaged or outdated one must be rewritten, not treated as up to date.
+/// `None` when there is no usable cache to compare against, so a damaged
+/// one is rewritten.
 fn unchanged_report(hash: &str, op_count: usize) -> Option<Report> {
     let cached = cache::load().ok().flatten()?;
     if cached.meta.spec_hash != hash {
@@ -459,12 +405,8 @@ fn sync_report(ops: &[OpSpec], before: &[String], meta: &cache::CacheMeta, path:
     }
 }
 
-/// Names in `left` that are not in `right`.
-///
-/// Set-based, not a nested scan: both sides come from documents that may
-/// declare very many operations, and comparing two tables of a hundred
-/// thousand names each with `contains` is ten billion string comparisons
-/// before the cache is even written.
+/// Names in `left` that are not in `right`. Set-based, since both tables
+/// can be large.
 fn difference(left: &[String], right: &[String]) -> Vec<String> {
     let right: HashSet<&str> = right.iter().map(String::as_str).collect();
     left.iter()
@@ -525,13 +467,11 @@ mod tests {
 
     #[test]
     fn a_local_source_label_never_carries_a_path() {
-        // The cache is a plain file; a path can name a private checkout.
         assert_eq!(LOCAL_SOURCE, "local file");
         assert!(!LOCAL_SOURCE.contains('/'));
     }
 
-    /// The provenance label for a URL is an origin and nothing else: a
-    /// path or query can carry a token, and the cache is a plain file.
+    /// The provenance label for a URL is its origin only.
     #[test]
     fn a_url_is_reduced_to_its_origin() {
         assert_eq!(
@@ -579,8 +519,7 @@ mod tests {
         }
     }
 
-    /// The TTY rendering never runs in the end-to-end tests (a pipe gets
-    /// JSON by contract), so both states are checked here.
+    /// The end-to-end tests only see JSON, so both states are checked here.
     #[test]
     fn a_sync_report_renders_in_both_output_states() {
         let meta = cache::CacheMeta::new("f".repeat(64), "https://spec.example".to_string());

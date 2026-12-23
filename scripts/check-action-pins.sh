@@ -1,24 +1,15 @@
 #!/usr/bin/env bash
 # Assert every third-party GitHub Action used by this repository is pinned to
-# an immutable 40-character commit SHA, not a movable tag.
+# a 40-character commit SHA, not a movable tag.
 #
-# The hand-written workflows do this by convention. The *generated* release
-# workflow only does it because `[dist.github-action-commits]` in
-# dist-workspace.toml tells cargo-dist which commits to emit - and a dist
-# upgrade that starts using a new action would quietly reintroduce a floating
-# tag like `actions/checkout@v6`. Since `dist generate --check` happily
-# accepts whatever the template produces, the property has to be asserted
-# directly. This matters most in the release workflow, whose jobs hold a
-# writable GITHUB_TOKEN and upload the artifacts users install.
+# The generated release workflow is pinned only through
+# `[dist.github-action-commits]` in dist-workspace.toml, and
+# `dist generate --check` would accept a dist upgrade that adds an action with
+# a floating tag, so the property is asserted directly.
 #
-# Local reusable workflows (`uses: ./.github/workflows/x.yml`) are this
-# repository's own code at the same commit and are exempt.
-#
-# Scans the whole `.github` tree, both `.yml` and `.yaml` (GitHub accepts
-# either), so composite actions under `.github/actions/` and the build-setup
-# fragment that dist splices into the release workflow are covered too - a
-# floating tag added to that fragment would otherwise only become visible
-# after someone remembered to re-run `dist generate`.
+# Local reusable workflows (`uses: ./...`) are exempt. Scans every `.yml` and
+# `.yaml` under `.github`, including the build-setup fragment dist splices
+# into the release workflow.
 #
 # Usage:
 #   ./scripts/check-action-pins.sh                 # everything under .github
@@ -27,11 +18,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# These checks are implemented in Python to stay readable; keep the
-# dependency explicit and fail with a message that says what is missing
-# rather than a bare "command not found" from three lines down. Every
-# runner this is wired into (ubuntu-*, macos-*) ships python3; a slim
-# container image may not.
+# Fail closed with a clear message when python3 is missing (slim images).
 require_python3() {
     if ! command -v python3 >/dev/null 2>&1; then
         echo "error: python3 is required by $(basename "${BASH_SOURCE[1]}") but is not on PATH" >&2

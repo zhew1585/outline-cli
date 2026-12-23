@@ -1,11 +1,8 @@
 //! Local request-body assembly and validation for `key=value` arguments.
 //!
-//! This is the local-validation half of the single request channel: every
-//! `key=value` invocation flows through [`build_request_body`] before any
-//! network activity, so operations that cannot be called generically,
-//! unknown parameters, missing required parameters, complex parameters,
-//! and values violating their schema facets are all rejected without a
-//! request being sent.
+//! Every `key=value` invocation flows through [`build_request_body`] before
+//! any network activity, so invalid input is rejected without a request
+//! being sent.
 
 use std::borrow::Cow;
 
@@ -78,8 +75,8 @@ fn first_missing_required<'a>(op: &'a OpSpec, body: &Map<String, Value>) -> Opti
 
 /// Build the error for an argument that names no parameter of `op`.
 ///
-/// Deliberately carries the key only, never the value: a mistyped key can
-/// still be paired with a secret.
+/// Carries the key only, never the value: a mistyped key can still be
+/// paired with a secret.
 fn unknown_param(op: &OpSpec, key: &str) -> EngineError {
     let valid = if op.params.is_empty() {
         "this operation takes no key=value parameters".to_string()

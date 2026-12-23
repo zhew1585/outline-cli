@@ -1,11 +1,8 @@
 //! Which credential a profile offers, and whether it may be used against
 //! the instance in hand.
 //!
-//! Split out of [`crate::auth::source`], which owns the provider that
-//! serves and renews the chosen credential. The decisions here are pure
-//! functions over stored state, which is what makes them cheap to test
-//! exhaustively - and they are the ones that decide whether a bearer token
-//! goes on the wire, so exhaustive is the standard they are held to.
+//! Pure functions over stored state. [`crate::auth::source`] owns the
+//! provider that serves and renews the chosen credential.
 
 use std::env;
 
@@ -18,20 +15,16 @@ pub const ENV_NO_KEY_WARNING: &str = "OUTLINE_NO_KEY_WARNING";
 
 /// The one-time warning about keeping an API key in the environment.
 ///
-/// `{variable}` is the variable the key actually came from - the global
-/// `OUTLINE_API_KEY` or a profile-scoped `OUTLINE_API_KEY_<PROFILE>`,
-/// which has exactly the same exposure and is the variable a CI setup is
-/// most likely to use.
+/// `{variable}` is the variable the key came from, global or
+/// profile-scoped.
 const ENV_KEY_WARNING: &str = "warning: authenticating with the API key in \
      {variable}. An environment variable is readable by every process \
      you start and tends to end up in shell history, CI logs and crash \
      reports. Run `otl auth set-key` to store it in the credential file \
      (owner-only) instead. Set OUTLINE_NO_KEY_WARNING=1 to silence this.";
 
-/// How long before its stated expiry an access token is treated as spent.
-///
-/// Covers clock skew and the time a request spends in flight, so a token is
-/// refreshed slightly early rather than used a moment too late.
+/// How long before its stated expiry an access token is treated as spent,
+/// to cover clock skew and time in flight.
 pub const EXPIRY_SKEW_SECONDS: i64 = 60;
 
 /// How a profile is authenticating.
@@ -58,9 +51,8 @@ impl Method {
 
 /// What `otl auth info` prints about the chosen credential. No secret.
 ///
-/// Built by [`crate::auth::resolve_credential`], the one place a credential
-/// is chosen, so the report cannot describe a different decision from the one
-/// that was made.
+/// Built by [`crate::auth::resolve_credential`], so it describes the
+/// decision that was actually made.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     /// The method actually in use.
@@ -118,10 +110,8 @@ impl Snapshot {
 
     /// `method` first, everything else after it, no duplicates.
     ///
-    /// `auth info` reads "the rest of this list is shadowed" off the tail, so
-    /// the head has to be the method actually in use - which it would not be
-    /// if the caller assembled the list in file order and the chosen method
-    /// came from the environment.
+    /// `auth info` reads the tail as "shadowed", so the head must be the
+    /// method in use.
     fn ordered(method: Method, available: Vec<Method>) -> Vec<Method> {
         let mut ordered = vec![method];
         ordered.extend(available.into_iter().filter(|other| *other != method));
@@ -129,15 +119,11 @@ impl Snapshot {
     }
 }
 
-/// Which credentials the CREDENTIAL FILE holds for a profile, in precedence
+/// Which credentials the credential file holds for a profile, in precedence
 /// order.
 ///
-/// The file only: config scopes an environment key to the selected profile
-/// (`OUTLINE_API_KEY_<PROFILE>`) and refuses to fall back to the global
-/// variable, because falling back is what sends one workspace's key to
-/// another workspace's server. That decision belongs to the config gate, not
-/// here; [`crate::auth::resolve_credential`] is the one place the two are
-/// combined.
+/// The file only: whether the environment supplies a key is the config
+/// gate's decision, combined in [`crate::auth::resolve_credential`].
 pub fn available(profile: Option<&ProfileCredentials>) -> Vec<Method> {
     let mut methods = Vec::new();
     if profile.is_some_and(|p| p.oauth.is_some()) {
@@ -149,11 +135,8 @@ pub fn available(profile: Option<&ProfileCredentials>) -> Vec<Method> {
     methods
 }
 
-/// Warn once about a key living in the environment.
-///
-/// Emitted when the key is CHOSEN, once per command run, rather than once
-/// per request - and by the one place that chooses it, so it cannot be
-/// printed for a key that was not used or skipped for one that was.
+/// Warn once about a key living in the environment. Called where the key is
+/// chosen, once per command run.
 pub fn warn_about_env_key(variable: &str) {
     if env::var(ENV_NO_KEY_WARNING).is_ok() {
         return;
@@ -163,27 +146,20 @@ pub fn warn_about_env_key(variable: &str) {
 
 /// Whether a session may be sent without refreshing it first.
 ///
-/// Applies the safety margin: a token inside [`EXPIRY_SKEW_SECONDS`] of its
-/// expiry is refreshed EARLY, so clock skew and time in flight cannot turn
-/// it into a failed request.
+/// A token inside [`EXPIRY_SKEW_SECONDS`] of its expiry is refreshed early.
 pub fn fresh_enough(session: &OAuthSession) -> bool {
     match session.expires_at {
         Some(at) => oauth::now_unix() + EXPIRY_SKEW_SECONDS < at,
-        // No expiry was recorded: use it and let a 401 sort it out, rather
-        // than refreshing on every single request.
+        // No expiry recorded: use it and let a 401 sort it out.
         None => true,
     }
 }
 
 /// Whether the session on disk already replaces `superseded`.
 ///
-/// This is the single-flight acceptance test, and it deliberately does NOT
-/// apply the safety margin. The margin exists to refresh early; applying it
-/// here would make a queue of waiting processes each refresh again whenever
-/// the server issues a short-lived token, spending one single-use refresh
-/// token per waiter and turning a successful batch into an authentication
-/// failure. What matters to a waiter is only: is this a different token
-/// than the one we know is spent, and has it not actually expired yet.
+/// The single-flight acceptance test. It does not apply the safety margin:
+/// with a short-lived token, every waiting process would refresh again and
+/// spend a single-use refresh token each.
 pub fn superseded_by(session: &OAuthSession, superseded: &str) -> bool {
     if session.access_token == superseded {
         return false;
@@ -196,19 +172,12 @@ pub fn superseded_by(session: &OAuthSession, superseded: &str) -> bool {
 
 /// Refuse stored credentials that belong to another instance.
 ///
-/// Two independent checks, because one of them can be defeated by a write:
+/// 1. The profile-level binding, which covers the API key.
+/// 2. The OAuth session's own origin, from the token endpoint captured at
+///    login, in case `profile.origin` was rewritten around another
+///    instance's session.
 ///
-/// 1. The profile-level binding. Covers the API key, which carries no
-///    origin information of its own.
-/// 2. The OAuth session's OWN origin, taken from the token endpoint
-///    captured at login. A write that rewrote `profile.origin` while
-///    leaving another instance's session in place would pass check 1 - and
-///    OAuth outranks the API key, so that session is exactly what would be
-///    sent. This check makes such a state unusable rather than dangerous.
-///
-/// A client registration is deliberately NOT considered. It cannot
-/// authenticate anything, so a leftover one must not stop an environment
-/// API key that was supplied for a different instance.
+/// A client registration authenticates nothing, so it is not considered.
 pub fn check_binding(
     entry: Option<&ProfileCredentials>,
     profile: &str,

@@ -16,9 +16,8 @@ use super::{
 const APP_DIR_NAME: &str = "outline-cli";
 /// File name of the user config file inside the config directory.
 pub const CONFIG_FILE_NAME: &str = "config.toml";
-/// Maximum accepted size of the user config file. A config file is a few
-/// hundred bytes; anything larger is a mistake (or a device/pipe), and it
-/// is read into memory, so the read is bounded.
+/// Maximum accepted size of the user config file. Anything larger is a
+/// mistake, or a device or pipe.
 const MAX_CONFIG_FILE_BYTES: u64 = 64 * 1024;
 /// The complete config-file schema, as static text. Included in parse
 /// diagnostics instead of the parser's own wording, which would quote the
@@ -42,9 +41,8 @@ pub fn default_config_path() -> Option<PathBuf> {
 /// Resolve which config file to read: `--config`, then `OUTLINE_CONFIG`,
 /// then the platform default.
 ///
-/// An EMPTY value (`--config ""`, `OUTLINE_CONFIG=`) explicitly disables the
-/// config file, which is how a script or a test pins itself to environment
-/// variables alone regardless of what the invoking user has configured.
+/// An empty value (`--config ""`, `OUTLINE_CONFIG=`) disables the config
+/// file, so a script or a test can rely on environment variables alone.
 pub fn locate(overrides: &Overrides, env: &EnvLayer) -> ConfigSource {
     let named = overrides
         .config_path
@@ -73,9 +71,9 @@ pub fn load_file(overrides: &Overrides, env: &EnvLayer) -> Result<LoadedConfig, 
 
 /// Load the config file at `source`.
 ///
-/// An absent file at the DEFAULT location yields an empty config: the
-/// env-only path must keep working on a fresh machine. A file the user named
-/// explicitly must exist.
+/// An absent file at the default location yields an empty config, so the
+/// env-only path works on a fresh machine. A file the user named explicitly
+/// must exist.
 pub fn load_from(source: &ConfigSource) -> Result<LoadedConfig, ConfigError> {
     let Some(path) = source.path.as_deref() else {
         return Ok(LoadedConfig::default());
@@ -134,18 +132,9 @@ fn validate(file: &ConfigFile, path: &Path) -> Result<(), ConfigError> {
 /// A description of a TOML error built entirely from text this module owns,
 /// plus a line number.
 ///
-/// No parser-produced text reaches the output. Both `Display` and
-/// `message()` interpolate content from the file: `Display` renders an
-/// annotated source snippet, and `message()` embeds the offending VALUE for
-/// an unknown enum variant (`unknown variant \`<secret>\``), for a type
-/// mismatch (`invalid type: string "<secret>"`) and for an unknown bare key.
-/// A user who wrongly put a credential in the config file must not see it
-/// again in a diagnostic, so the parser message is used only to CLASSIFY the
-/// failure, and the classification falls back to the generic bucket for any
-/// wording this function does not recognise.
-///
-/// The line number is enough to act on, and the schema is restated in full
-/// as static text, which is more useful than naming the offending key.
+/// The parser's `Display` and `message()` both quote content from the file
+/// (`unknown variant \`<secret>\``), which could be a misplaced credential.
+/// So the parser message is used only to classify the failure.
 fn parse_reason(error: &toml::de::Error, raw: &str) -> String {
     let location = match error.span() {
         Some(span) => format!("line {}: ", line_at(raw, span.start)),
@@ -162,9 +151,8 @@ fn parse_reason(error: &toml::de::Error, raw: &str) -> String {
 
 /// Map a parser message to one of our own value-free descriptions.
 ///
-/// Prefix matching on the parser's wording, which is why an unrecognised
-/// message must fall through to the generic description rather than being
-/// forwarded: forwarding is what would leak a value.
+/// An unrecognised message falls through to the generic description, never
+/// forwarded, since forwarding would leak a value.
 fn classify_parse_error(message: &str) -> (&'static str, bool) {
     for (prefix, description) in [
         ("unknown field", "unknown key"),
@@ -218,7 +206,7 @@ impl ReadError {
         matches!(self, Self::Io(error) if error.kind() == std::io::ErrorKind::NotFound)
     }
 
-    /// Value-free rendering: the OS error KIND, never its message (which can
+    /// Value-free rendering: the OS error kind, never its message (which can
     /// embed the path or system locale text).
     fn into_config_error(self, path: &Path) -> ConfigError {
         let reason = match self {

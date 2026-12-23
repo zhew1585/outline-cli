@@ -1,38 +1,17 @@
-//! The output directory of an export, and what can be known about it.
-//!
-//! A [`Dir`] is a directory PINNED to the entry it named when it was
-//! opened, so the export can notice later that the path now leads
-//! somewhere else. Pinning is not locking - see [`super::target`] for what
-//! that does and does not buy - but it turns a swapped directory from a
-//! silent redirect into a reported failure.
-//!
-//! Filesystem identities live here too, because both this module and the
-//! write path need them and they must mean the same thing in both:
-//! `None` is "the identity could not be read", never "different".
+//! The output directory of an export, pinned to the entry it named when it
+//! was opened so a swapped directory becomes a reported failure instead of
+//! a silent redirect. Pinning is not locking (see [`super::target`]).
 
 use std::path::{Path, PathBuf};
 
 /// The filesystem identity of a file or directory.
 ///
-/// `None` means "could not be read", never "different":
-/// callers must treat an absent identity as no information rather than as a
-/// mismatch, and must not report a guarantee they could not check.
+/// A missing identity means "could not be read", never "different", and no
+/// guarantee may be reported from it.
 ///
-/// `(dev, ino)` identifies a file only for as long as that inode cannot be
-/// reused. Linux hands an inode number back as soon as the inode is free -
-/// measured on ext4, a directory deleted and recreated at the same path came
-/// back as the same `ino=418806` - so a pin that only remembers the number
-/// would accept the replacement as the original. macOS/APFS allocates a
-/// fresh one, which is why this looked sound until the Linux leg of CI
-/// disagreed.
-///
-/// What makes the number trustworthy is holding the file OPEN: see
-/// [`Dir::open`]. A live descriptor keeps the inode allocated, so nothing
-/// else can be given that number while the pin exists.
-///
-/// Change time is deliberately NOT part of this. It moves whenever the inode
-/// changes - including every write - so an identity carrying it would say
-/// "replaced" about a file this process had merely finished writing.
+/// Linux reuses a freed inode number immediately, so `(dev, ino)` is only
+/// trustworthy while the file is held open (see [`Dir::open`]). Change time
+/// is left out because every write moves it.
 pub type FileId = (u64, u64);
 
 /// The identity of whatever `path` names right now.
@@ -43,9 +22,7 @@ pub(super) fn identity(path: &Path) -> Option<FileId> {
 
 /// The identity of an OPEN file, taken from its handle.
 ///
-/// No path is consulted, so this cannot be redirected by anything happening
-/// to the directory in the meantime. It is the identity of the file this
-/// process is holding, which is what makes it usable as proof later.
+/// No path is consulted, so nothing done to the directory can redirect it.
 pub(super) fn identity_of_handle(file: &std::fs::File) -> Option<FileId> {
     identity_of(&file.metadata().ok()?)
 }
@@ -69,22 +46,8 @@ pub struct Dir {
     path: PathBuf,
     /// Identity at open time, if it could be read.
     id: Option<FileId>,
-    /// The open directory, kept alive for as long as the pin is.
-    ///
-    /// This is what makes [`FileId`] mean something: while this descriptor
-    /// exists the inode stays allocated, so the number in `id` cannot be
-    /// handed to anything else. Drop it and a filesystem that recycles inode
-    /// numbers - Linux does, immediately - can give a recreated directory
-    /// the same one, and the pin would accept it.
-    ///
-    /// `Arc` because `Dir` is cloned per child directory and every clone must
-    /// keep the same inode pinned.
-    ///
-    /// Never read, on any platform, and that is the point: the value is here
-    /// for the descriptor's lifetime, not for anything it can tell us. The
-    /// identity was taken from it at open time and lives in `id`. Deleting
-    /// this field would compile, pass every test on macOS, and quietly
-    /// return the pin to trusting a number the kernel is free to reissue.
+    /// The open directory, held so its inode, and so `id`, cannot be reused
+    /// while the pin lives. Never read. `Arc` so every clone keeps it.
     #[allow(dead_code)]
     held: Option<std::sync::Arc<std::fs::File>>,
 }
@@ -114,10 +77,8 @@ impl Dir {
 
     /// Re-check that this path still names the directory that was pinned.
     ///
-    /// Called before every write and again when the directory is flushed,
-    /// so that the LAST document written into a directory is covered too -
-    /// without the check at flush time, a swap performed after the final
-    /// write would never be looked at.
+    /// Called before every write and again at flush time, which covers a
+    /// swap after the last write.
     pub fn verify(&self) -> Result<(), String> {
         let metadata = std::fs::symlink_metadata(&self.path)
             .map_err(|error| format!("the target directory is gone: {}", error.kind()))?;
@@ -165,10 +126,8 @@ impl Dir {
 
     /// Flush this directory's entries to disk, re-verifying it first.
     ///
-    /// `sync_all` on a file only promises that its CONTENT survives a
-    /// crash; the directory entry that gives it a name is separate
-    /// metadata. Without this, a power loss right after a successful export
-    /// can leave the backup missing files whose data was already durable.
+    /// A file's `sync_all` does not make its directory entry durable, so
+    /// the directory is flushed too.
     pub fn sync(&self) -> Result<(), String> {
         self.verify()?;
         flush_directory(&self.path)
@@ -177,10 +136,8 @@ impl Dir {
 
 /// Flush one directory's entries to disk.
 ///
-/// Used for the output directory itself and for the ancestors that had to
-/// be created to reach it - the name of a directory lives in its PARENT, so
-/// flushing only the directory that holds the documents would leave the
-/// directory holding that directory unflushed.
+/// Also used for created ancestors, since a directory's name lives in its
+/// parent.
 pub fn flush_directory(path: &Path) -> Result<(), String> {
     std::fs::File::open(path)
         .and_then(|dir| dir.sync_all())
@@ -195,8 +152,7 @@ mod tests {
 
     #[test]
     fn a_recreated_directory_no_longer_verifies() {
-        // Same path, and on Linux quite possibly the SAME inode - the pin
-        // notices because change time moved, not because the number did.
+        // Same path; the held handle keeps the old inode from being reused.
         let outer = tempfile::tempdir().unwrap();
         let path = outer.path().join("dir");
         std::fs::create_dir(&path).unwrap();
@@ -208,17 +164,8 @@ mod tests {
         assert!(error.contains("replaced"), "{error}");
     }
 
-    /// Why [`Dir`] keeps the directory open, asserted rather than described.
-    ///
-    /// A pin that only remembered `(dev, ino)` would be defeated by inode
-    /// reuse: on Linux this exact sequence returns the same inode number when
-    /// nothing holds the old one. Holding it is what makes the number unique
-    /// again, so the observable is that a directory recreated at the pinned
-    /// path does NOT get the pinned identity - and it must hold while the
-    /// pin is alive, which is why `pinned` is still in scope at the assert.
-    ///
-    /// Drop `held` from `Dir` and this fails on Linux while still passing on
-    /// macOS, which is the asymmetry that let the gap ship in the first place.
+    /// Why [`Dir`] keeps the directory open: without the held handle, Linux
+    /// gives the recreated directory the pinned inode number.
     #[test]
     fn a_pinned_directory_keeps_its_inode_from_being_reused() {
         let outer = tempfile::tempdir().unwrap();
@@ -237,8 +184,7 @@ mod tests {
             "the replacement was given the pinned inode, so the pin cannot \
              tell them apart - the open handle is what has to prevent this"
         );
-        // The pin must outlive the comparison, or the inode is free again and
-        // the assertion above proves nothing.
+        // The pin must outlive the comparison.
         assert!(pinned.verify().is_err());
     }
 
@@ -256,8 +202,7 @@ mod tests {
 
     #[test]
     fn syncing_verifies_the_directory_too() {
-        // Without this, a directory swapped after the LAST write into it
-        // would never be looked at again.
+        // Covers a directory swapped after the last write into it.
         let outer = tempfile::tempdir().unwrap();
         let path = outer.path().join("dir");
         std::fs::create_dir(&path).unwrap();

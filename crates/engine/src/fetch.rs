@@ -1,50 +1,14 @@
 //! The plain-document channel: unauthenticated GETs of a public document.
 //!
-//! # Why this is not [`crate::client`]
+//! Separate from [`crate::client`] so the bearer token never reaches a
+//! third-party document host. It shares the RPC channel's pacing: HTTP 429
+//! is retried per [`RetryPolicy`], every attempt draws from the [`Throttle`],
+//! and there is one send site in the module.
 //!
-//! The RPC channel exists for requests that carry the caller's bearer
-//! token to the API they are authenticated against. A spec document lives
-//! on a third-party host (a CDN, a mirror, a local file server) that the
-//! caller has no credentials for, so putting it through that channel would
-//! mean either sending the token to that host - a credential leak - or
-//! giving the channel a "sometimes omit the credential" mode, which is
-//! exactly the kind of conditional that makes a security-critical path
-//! unreviewable.
-//!
-//! # What it still shares
-//!
-//! Not sending a token is no excuse for behaving differently on the wire.
-//! This channel reuses the same primitives as the RPC channel, and it must
-//! keep doing so:
-//!
-//! - [`RetryPolicy`]: HTTP 429 is retried with `Retry-After` (or backoff
-//!   with jitter), and exhausting the budget is its own error, not a
-//!   generic HTTP failure;
-//! - [`Throttle`]: every attempt draws from the process-wide request
-//!   budget, so a fetch cannot burst past the rate the rest of the process
-//!   is pacing itself to;
-//! - one `.send()` in the module, so there is one place where a request is
-//!   made, classified, and retried.
-//!
-//! # What it deliberately does NOT share
-//!
-//! Its errors are a separate type ([`FetchError`]). A document host is not
-//! the API: reporting its 401 as "your API key is invalid" or its DNS
-//! failure as "check your instance URL" would be actively misleading. The
-//! caller maps [`FetchError`] on its own terms.
-//!
-//! A fetched body is UNTRUSTED input: size-capped and UTF-8 checked here,
-//! and validated by whoever parses it. An error response body is never
-//! echoed - a document host's error page is not a diagnostic.
-//!
-//! # Redirects
-//!
-//! Redirects are followed (bounded by the client's own policy), which
-//! means the host that ANSWERS need not be the host that was asked. A
-//! caller recording where a document came from must therefore be told the
-//! responding origin, not the requested one - so that is what
-//! [`FetchedDocument::origin`] carries, and it is re-validated on the way
-//! out. Nothing else changes: no credentials are sent to either host.
+//! Errors are their own type ([`FetchError`]): a document host's 401 is not
+//! an invalid API key. A fetched body is untrusted: size-capped and UTF-8
+//! checked here, and an error response body is never echoed. Redirects are
+//! followed, so [`FetchedDocument::origin`] names the host that answered.
 
 use std::io::Read;
 use std::thread;
@@ -70,21 +34,17 @@ const ACCEPT_TYPES: &str = "application/json, text/plain, */*";
 /// A document and the origin that actually served it.
 #[derive(Debug, Clone)]
 pub struct FetchedDocument {
-    /// The body, UNTRUSTED: only its size and encoding have been checked.
+    /// The body, untrusted: only its size and encoding have been checked.
     pub text: String,
     /// Origin (`scheme://host[:port]`) that answered, after any redirects,
-    /// or empty when it could not be determined.
-    ///
-    /// Not the origin that was asked: a redirect can move the answer to
-    /// another host, and a record of "where this came from" that names the
-    /// wrong one is worse than no record - which is also why the unknown
-    /// case is EMPTY rather than a fallback to the requested origin.
+    /// or empty when it could not be determined. Never a fallback to the
+    /// requested origin, which may not have served the document.
     pub origin: String,
 }
 
 /// Why a document could not be fetched.
 ///
-/// Every variant is credential-free by construction, like
+/// Every variant is credential-free, like
 /// [`crate::EngineError`]: URLs are reduced to their origin (a path or
 /// query can carry a token), retained transport errors are stripped of
 /// their URL, and no part of a response body is ever kept.
@@ -92,7 +52,7 @@ pub struct FetchedDocument {
 pub enum FetchError {
     /// The URL could not be parsed or is not usable.
     ///
-    /// Deliberately does not carry the URL: it may embed credentials.
+    /// Does not carry the URL: it may embed credentials.
     #[error("invalid document URL: {reason}")]
     InvalidUrl {
         /// Human-readable reason.
@@ -203,7 +163,7 @@ impl DocumentFetch {
     /// without userinfo. No credentials are sent. HTTP 429 is retried per
     /// the retry policy; every attempt is paced by the throttle.
     ///
-    /// The returned body is UNTRUSTED: only its size and encoding have
+    /// The returned body is untrusted: only its size and encoding have
     /// been checked.
     pub fn get_text(&self, url: &str) -> Result<FetchedDocument, FetchError> {
         let parsed = validate_document_url(url)?;
@@ -216,15 +176,8 @@ impl DocumentFetch {
                 attempt = self.wait_for_retry(&response, &asked, attempt)?;
                 continue;
             }
-            // Where the answer actually came from. Errors keep naming the
-            // origin that was ASKED, which is the one the user typed and
-            // can act on; a successful document is labelled with the one
-            // that served it, which is the one the caller has to record.
-            //
-            // When that cannot be determined the label is EMPTY, never the
-            // requested origin: a caller recording provenance would then
-            // name a host that did not serve the document, which is a
-            // quiet lie. "Unknown" is worse to read and better to trust.
+            // Errors name the asked origin, which the user can act on; a
+            // document is labelled with the one that served it.
             let answered = answering_origin(&response).unwrap_or_default();
             if !status.is_success() {
                 return Err(FetchError::Status {
@@ -250,7 +203,7 @@ impl DocumentFetch {
             .map_err(|source| FetchError::Transport {
                 origin: origin.to_string(),
                 kind: TransportKind::classify(&source),
-                // reqwest errors embed the full request URL in Display AND
+                // reqwest errors embed the full request URL in Display and
                 // Debug; strip it before the error is retained.
                 source: source.without_url(),
             })
@@ -271,11 +224,8 @@ impl DocumentFetch {
         thread::sleep(delay);
     }
 
-    /// Sleep out one 429 and report the next attempt number, or give up.
-    ///
-    /// Same policy as the RPC channel: honour `Retry-After` when the
-    /// server sends a usable one, exponential backoff with jitter
-    /// otherwise, and a dedicated error once the budget is spent.
+    /// Sleep out one 429 and report the next attempt number, or give up
+    /// once the retry budget is spent.
     fn wait_for_retry(
         &self,
         response: &reqwest::blocking::Response,
@@ -354,20 +304,13 @@ pub fn fetch_document(
 
 /// The origin that answered, taken from the response's final URL.
 ///
-/// Userinfo is stripped before the URL is checked, rather than making the
-/// check fail: a `Location` header may carry credentials (they are never
-/// SENT - this channel sends none - but they do appear in the final URL),
-/// and refusing to name the host because of them would leave provenance
-/// unknown for a redirect that worked perfectly well.
-///
-/// `None` only when the final URL is not something this channel would have
-/// fetched at all. The caller must not substitute the requested origin for
-/// it: that would name a host that did not serve the document.
+/// Userinfo a redirect put in the final URL is stripped rather than
+/// rejected, so a working redirect still has a known origin. `None` when the
+/// final URL is not one this channel would fetch.
 fn answering_origin(response: &reqwest::blocking::Response) -> Option<String> {
     let mut url = response.url().clone();
-    // Both setters fail only for URLs that cannot have userinfo (`file:`,
-    // `data:`), which are not URLs this channel follows; a failure just
-    // leaves the URL as it was, and the check below rejects it.
+    // Both setters fail only for URLs that cannot have userinfo, which the
+    // check below rejects anyway.
     let _ = url.set_username("");
     let _ = url.set_password(None);
     validate_document_url(url.as_str())
@@ -398,10 +341,7 @@ pub fn document_origin(url: &str) -> Option<String> {
 /// Validate a document URL.
 ///
 /// Never place the raw input in the returned error: it may embed
-/// credentials in its userinfo or query components. Unlike an API base URL
-/// a document URL may carry a path and a query (a mirror or a pinned
-/// revision), so only the parts that decide WHERE the request goes are
-/// constrained.
+/// credentials. Unlike an API base URL, a path and query are allowed.
 fn validate_document_url(url: &str) -> Result<Url, FetchError> {
     let invalid = |reason: &str| FetchError::InvalidUrl {
         reason: reason.to_string(),

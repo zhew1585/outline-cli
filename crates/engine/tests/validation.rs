@@ -287,7 +287,7 @@ fn execute_raw_rejects_invalid_json_before_any_network_request() {
     assert!(error.is_validation());
 }
 
-// --- Finding 1: operations whose body is not application/json ------------
+// --- operations whose body is not application/json ------------
 
 /// An operation the generic client cannot assemble a body for.
 fn unsupported_op() -> OpSpec {
@@ -331,7 +331,7 @@ fn unsupported_body_type_is_rejected_before_any_network_request() {
     }
 }
 
-// --- Finding 2: root-level oneOf/anyOf operations ------------------------
+// --- root-level oneOf/anyOf operations ------------------------
 
 /// An operation whose body is constrained by a root-level JSON union, so
 /// only a raw body can satisfy it.
@@ -394,7 +394,7 @@ async fn union_body_op_accepts_a_raw_body() {
     assert_eq!(result.unwrap()["data"]["ok"], true);
 }
 
-// --- Finding 3: enum, nullable and numeric bounds ------------------------
+// --- enum, nullable and numeric bounds ------------------------
 
 /// An operation with a string enum, a nullable string, and a bounded int.
 fn faceted_op() -> OpSpec {
@@ -486,7 +486,7 @@ fn non_nullable_param_keeps_the_null_literal_as_a_string() {
     assert_eq!(body, json!({ "id": "null" }));
 }
 
-// --- Finding 6: exact JSON numbers --------------------------------------
+// --- exact JSON numbers --------------------------------------
 
 #[test]
 fn large_integers_keep_full_precision() {
@@ -538,7 +538,7 @@ fn exactly_representable_decimals_are_accepted() {
     }
 }
 
-// --- Finding 4: server error text on raw-body requests -----------------
+// --- server error text on raw-body requests -----------------
 
 /// Run a raw-body request against a server that echoes the body in its
 /// error message, and return the resulting error.
@@ -600,7 +600,7 @@ async fn raw_body_request_withholds_the_server_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn raw_body_request_withholds_escaped_and_overlapping_secrets() {
     // A secret whose JSON encoding differs from its decoded form, and a
-    // pair of overlapping values: both defeated substring redaction.
+    // pair of overlapping values: both defeat substring redaction.
     let cases = [
         (
             r#"{"password":"LONG"SECRET-123"}"#,
@@ -674,8 +674,8 @@ async fn code_only_withholds_prose_smuggled_into_the_code_field() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn key_value_requests_still_report_the_server_message() {
-    // Regression guard: k=v values are already on the command line, so
-    // withholding server text there would only hurt diagnostics.
+    // k=v values are already on the command line, so withholding server
+    // text there would only hurt diagnostics.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/things.update"))

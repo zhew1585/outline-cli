@@ -1,10 +1,8 @@
 //! Schema-driven table columns.
 //!
-//! The schema supplies the column RANKING, which is a property of the
-//! operation; the payload decides which of the ranked fields are shown, since
-//! no OpenAPI facet here states that a field is always present. Both halves
-//! are covered, plus the fallback to the data-driven policy when the schema
-//! contributes nothing.
+//! The schema ranks the columns; the payload decides which ranked fields are
+//! shown, since the spec never says a field is always present. When the
+//! schema contributes nothing, the data-driven policy takes over.
 //!
 //! Regenerate golden files with: `OTL_UPDATE_GOLDEN=1 cargo test -p
 //! outline-cli --test render_schema` (then review the diff by eye).
@@ -107,9 +105,8 @@ fn document_schema() -> Vec<FieldSpec> {
     ]
 }
 
-/// The `Collection` response schema: here the schema declares a read-only
-/// `url` BEFORE the writable `name`, which is what makes the read-only
-/// signal load-bearing.
+/// The `Collection` response schema, which declares a read-only `url` before
+/// the writable `name`.
 fn collection_schema() -> Vec<FieldSpec> {
     vec![
         field("id", ParamType::String, "uuid", false, true),
@@ -127,9 +124,7 @@ fn collection_schema() -> Vec<FieldSpec> {
 
 #[test]
 fn schema_picks_identity_label_and_timestamps() {
-    // id (the only non-nullable uuid), title (the first non-nullable plain
-    // string that is not read-only - `text` loses on declaration order, `url`
-    // on being read-only), then the non-nullable timestamps in schema order.
+    // id, then the first writable non-nullable string, then the timestamps.
     assert_golden_with(
         &documents_payload(),
         OutputMode::Table,
@@ -168,8 +163,7 @@ fn schema_prefers_a_writable_label_over_a_read_only_one() {
     );
 }
 
-/// Column NAMES for a payload, ignoring the padding (which follows the
-/// widest cell and is therefore data-dependent by design).
+/// Column names for a payload, ignoring the data-dependent padding.
 fn header_of(payload: &Value, schema: &[FieldSpec]) -> Vec<String> {
     render(payload, OutputMode::Table, schema)
         .unwrap()
@@ -183,8 +177,7 @@ fn header_of(payload: &Value, schema: &[FieldSpec]) -> Vec<String> {
 
 #[test]
 fn schema_columns_are_stable_for_responses_carrying_the_same_fields() {
-    // Two responses of the same operation with the same field set render the
-    // same header, whatever the row order or the values.
+    // Same field set, same header, whatever the row order or values.
     let schema = document_schema();
     let first = header_of(&documents_payload(), &schema);
     let reordered = json!([
@@ -201,10 +194,8 @@ fn schema_columns_are_stable_for_responses_carrying_the_same_fields() {
 
 #[test]
 fn a_sparse_response_shows_the_fields_it_has_not_empty_columns() {
-    // `nullable: false` is not `required`, and the vendored spec declares
-    // no `required` list for any response schema. Selecting columns from the
-    // schema alone gave four columns, three of them empty in every row, with
-    // the one real field squeezed out by the column cap.
+    // `nullable: false` is not `required`, and the spec declares no
+    // `required` list, so the schema alone cannot pick the columns.
     let schema = document_schema();
     let sparse = json!([{ "id": "d1", "icon": "flame" }]);
     let header = header_of(&sparse, &schema);
@@ -242,9 +233,7 @@ fn a_present_field_is_never_crowded_out_by_an_absent_one() {
 
 #[test]
 fn the_schema_still_supplies_the_ranking_not_the_payload() {
-    // Which fields appear follows the payload; the ORDER follows the schema.
-    // `updatedAt` is declared after `createdAt`, and `text` after `title`,
-    // whatever order the response happens to list them in.
+    // Which fields appear follows the payload; their order follows the schema.
     let schema = document_schema();
     let payload = json!([{
         "updatedAt": "u", "text": "body", "title": "T", "createdAt": "c", "id": "d1"
@@ -268,8 +257,7 @@ fn schema_never_promotes_a_long_body_or_a_container_to_a_column() {
 
 #[test]
 fn a_payload_the_schema_does_not_describe_falls_back_to_the_data() {
-    // Spec drift, or a shape the spec never declared: rather than an empty
-    // table, the data-driven policy takes over.
+    // Spec drift: the data-driven policy takes over rather than an empty table.
     let payload = json!([
         { "alpha": "a", "beta": "b" },
         { "alpha": "c", "beta": "d" }
@@ -285,8 +273,7 @@ fn a_payload_the_schema_does_not_describe_falls_back_to_the_data() {
 
 #[test]
 fn an_all_json_schema_falls_back_to_the_data() {
-    // `auth.info` returns an envelope of objects only: nothing displayable,
-    // so the schema contributes no columns.
+    // `auth.info` returns only objects, so the schema contributes no columns.
     let schema = vec![
         field("user", ParamType::Json, "", false, false),
         field("team", ParamType::Json, "", false, false),
@@ -346,8 +333,7 @@ fn json_mode_ignores_the_schema_entirely() {
 
 #[test]
 fn the_compiled_ir_drives_real_operations() {
-    // Not a hand-written schema: the actual IR entry compiled from the
-    // vendored spec must yield the same generic choice.
+    // The IR entry compiled from the vendored spec yields the same choice.
     let documents = otl::ops::find("documents.list").unwrap();
     let header = render(
         &documents_payload(),
@@ -391,10 +377,8 @@ fn the_compiled_ir_drives_real_operations() {
 
 #[test]
 fn columns_that_are_null_in_every_row_are_not_shown() {
-    // Presence of a key is not content. `icon`, `color` and
-    // `publishedAt` are legitimately nullable and can be present-but-null in
-    // every row; each would take one of the four slots and render blank,
-    // pushing out a field that does have something to show.
+    // Presence of a key is not content: a present-but-null field must not
+    // take a slot from a field with something to show.
     let schema = document_schema();
     let payload = json!([
         { "id": "d1", "icon": null, "color": null, "publishedAt": null, "urlId": "keep-me" },
@@ -429,10 +413,8 @@ fn blank_strings_do_not_earn_a_column_but_false_and_zero_do() {
 
 /// Whether a payload has a visibly non-empty value for `key` in some row.
 ///
-/// An INDEPENDENT reimplementation of the property under test, deliberately
-/// not reading the rendered table: a blank middle column shifts every later
-/// value left, so `split_whitespace().nth(i)` cannot tell which column a cell
-/// belongs to.
+/// Reimplements the property rather than reading the rendered table, where a
+/// blank column cannot be told apart by `split_whitespace`.
 fn visible_in_payload(payload: &Value, key: &str) -> bool {
     payload
         .as_array()
@@ -452,9 +434,8 @@ fn visible_in_payload(payload: &Value, key: &str) -> bool {
 
 #[test]
 fn no_selected_column_is_ever_blank_in_every_row() {
-    // The invariant, over payload shapes that include the invisible cases:
-    // an ESC (which sanitizing turns into a space) and a zero-width space
-    // (which survives sanitizing but occupies no column).
+    // Includes the invisible cases: an ESC (sanitized to a space) and a
+    // zero-width space (kept, but occupies no column).
     let schema = document_schema();
     for payload in [
         json!([{ "id": "d1" }]),
@@ -477,9 +458,7 @@ fn no_selected_column_is_ever_blank_in_every_row() {
 
 #[test]
 fn invisible_values_do_not_crowd_out_visible_ones() {
-    // `has_content` judges the RAW string, so a high-priority field
-    // holding "\u{1b}" or "\u{200b}" counts as content, fills a column
-    // with nothing, and pushes a real value past the four-column cap.
+    // A field holding only "\u{1b}" or "\u{200b}" must not count as content.
     let schema = document_schema();
     let payload = json!([
         {
@@ -520,8 +499,7 @@ fn invisible_values_do_not_crowd_out_visible_ones() {
 
 #[test]
 fn a_payload_whose_schema_fields_are_all_null_falls_back_to_the_data() {
-    // Nothing the schema ranks has content, so the data-driven policy takes
-    // over rather than printing a table of blanks.
+    // Nothing the schema ranks has content, so the data-driven policy takes over.
     let schema = document_schema();
     let payload = json!([{ "id": null, "title": null, "extra": "visible" }]);
     let rendered = render(&payload, OutputMode::Table, &schema).unwrap();
@@ -534,10 +512,7 @@ fn a_payload_whose_schema_fields_are_all_null_falls_back_to_the_data() {
 
 #[test]
 fn the_data_driven_fallback_also_requires_content() {
-    // The content filter is on the schema path; when the schema
-    // contributes nothing, the fallback must not re-select those same blank
-    // fields by name priority and push the one field with data past the
-    // column cap.
+    // The fallback must not re-select the blank fields by name priority.
     let schema = document_schema();
     let payload = json!([{
         "id": null,
@@ -554,8 +529,8 @@ fn the_data_driven_fallback_also_requires_content() {
 
 #[test]
 fn the_fallback_drops_blank_columns_with_no_schema_at_all() {
-    // The same rule with no schema in play: a raw `--body` response whose
-    // high-priority fields are empty must not crowd out the useful one.
+    // The same rule with no schema: empty high-priority fields must not
+    // crowd out the useful one.
     let payload = json!([
         { "id": null, "title": "", "name": "\u{1b}", "updatedAt": null, "zeta": "visible" },
         { "id": null, "title": "  ", "name": "\u{200b}", "updatedAt": null, "zeta": "also" }

@@ -1,14 +1,9 @@
 //! Outline-flavoured mapping from engine errors to exit codes and
 //! human-readable messages.
 //!
-//! The engine stays generic: it exposes typed error info (HTTP status,
-//! machine-readable code, sanitized message). Everything Outline-specific
-//! about wording, hints, and exit-code classes lives here.
-//!
-//! Credential hygiene: every message below is composed exclusively from
-//! engine error Displays and fields, which are credential-free by
-//! construction (see `engine::error`). Never interpolate raw URLs,
-//! tokens, or unsanitized server text here.
+//! Every message is composed only from engine error Displays and fields,
+//! which are credential-free (see `engine::error`). Never interpolate raw
+//! URLs, tokens, or unsanitized server text here.
 
 use engine::fetch::FetchError;
 use engine::{CredentialFault, EngineError};
@@ -54,11 +49,7 @@ pub fn map_engine_error(error: EngineError) -> CliError {
 }
 
 /// Same as [`map_engine_error`], plus a caller-supplied actionable hint.
-///
-/// Exit-code classification stays here (one table, one place); the hint is
-/// the calling command's own contribution - which flag or file would get
-/// past this particular failure. It is authored text, never server- or
-/// user-supplied, so appending it cannot leak anything.
+/// The hint must be authored text, never server- or user-supplied.
 pub fn map_engine_error_with_hint(error: EngineError, hint: Option<&str>) -> CliError {
     let (code, message) = classify(&error);
     let message = match hint {
@@ -68,29 +59,19 @@ pub fn map_engine_error_with_hint(error: EngineError, hint: Option<&str>) -> Cli
     CliError::new(code, anyhow::Error::new(error).context(message))
 }
 
-/// The exit code an engine error produces, without consuming it.
-///
-/// For `otl doctor`, which reports the code a failure WOULD have produced
-/// and keeps the error to print. It reads the same [`classify`] table
-/// [`map_engine_error`] does, so a report cannot disagree with the command
-/// it describes.
+/// The exit code an engine error produces, without consuming it. Used by
+/// `otl doctor`; it reads the same [`classify`] table as
+/// [`map_engine_error`].
 pub fn engine_exit_code(error: &EngineError) -> ExitCode {
     classify(error).0
 }
 
-/// Whether the server answered, i.e. whether the request left this machine
-/// AND something came back.
+/// Whether the request left this machine and a response came back.
 ///
-/// A separate question from the exit code, and it has to be, because one code
-/// covers both answers: `ExitCode::Usage` is a local validation failure for
-/// `UnknownParam` (nothing sent) and also for `InvalidRequest` (a header this
-/// machine could not build, nothing sent), while `ExitCode::Failure` covers
-/// both `ClientBuild` (nothing sent) and `InvalidResponse` (very much sent).
-/// `otl doctor` reports this as a FACT (`reachable`), so guessing it from the
-/// code makes the report claim a server answered when nothing was ever sent.
-///
-/// Exhaustive on purpose: a new variant has to answer the question rather
-/// than inherit a default.
+/// `otl doctor` reports this as `reachable`. It cannot be read off the exit
+/// code: `ExitCode::Failure` covers both `ClientBuild` (nothing sent) and
+/// `InvalidResponse` (sent). The match is exhaustive so a new variant has to
+/// answer the question.
 pub fn server_answered(error: &EngineError) -> bool {
     match error {
         // These are all readings OF a response, so there was one.
@@ -100,9 +81,7 @@ pub fn server_answered(error: &EngineError) -> bool {
         | EngineError::UnexpectedResponse { .. }
         | EngineError::Pagination { .. }
         | EngineError::InvalidPaginationSpec { .. } => true,
-        // A transport failure MAY have arrived - the reply is what went
-        // missing - so a report must not claim it did (exit code 7 says the
-        // same thing).
+        // The request may have arrived, but no reply came back.
         EngineError::Transport { .. } => false,
         // Never left this machine: refused by local validation, by the
         // credential source, or by the client builder.
@@ -124,9 +103,8 @@ pub fn server_answered(error: &EngineError) -> bool {
 /// Pick the exit code and compose the top-level message for an engine error.
 fn classify(error: &EngineError) -> (ExitCode, String) {
     match error {
-        // The credential source composed its own actionable message (it
-        // knows whether the fix is `chmod`, `otl auth login`, or an
-        // environment variable); only the exit class is decided here.
+        // The credential source composed its own actionable message; only
+        // the exit class is decided here.
         EngineError::Credential(inner) => (
             match inner.fault {
                 CredentialFault::Unavailable => ExitCode::Usage,
@@ -153,17 +131,13 @@ fn classify(error: &EngineError) -> (ExitCode, String) {
     }
 }
 
-/// Classify the errors that never reached the network, plus the ones whose
-/// class does not depend on any server response.
+/// Classify the errors whose class does not depend on a server response.
 ///
-/// Split out of [`classify`] only to keep both within the project's
-/// function-length rule; the arms are still listed one by one on purpose, so
-/// a new engine variant must fail to compile here rather than silently
-/// inherit a class.
+/// The arms are listed one by one so a new engine variant fails to compile
+/// here rather than inherit a class.
 fn classify_local(error: &EngineError) -> (ExitCode, String) {
     match error {
-        // Local validation: rejected before a single byte went on the wire,
-        // so these are usage errors (exit code 2) like a bad flag would be.
+        // Rejected by local validation before anything was sent.
         EngineError::UnknownParam { .. }
         | EngineError::MissingParam { .. }
         | EngineError::ComplexParam { .. }
@@ -172,23 +146,18 @@ fn classify_local(error: &EngineError) -> (ExitCode, String) {
         | EngineError::UnionBody { .. }
         | EngineError::UnsupportedBodyType { .. }
         | EngineError::InvalidRequestBody { .. } => (ExitCode::Usage, error.to_string()),
-        // The server throttled this client until the retry budget ran out:
-        // its own exit code, so scripts can tell "try later" from a real
-        // failure.
         EngineError::RateLimited { .. } => (
             ExitCode::RateLimited,
             format!("{error}.\n{RATE_LIMIT_HINT}"),
         ),
-        // A server that breaks its own pagination contract mid-fetch, or a
-        // descriptor that cannot be used: both are "the result is not
-        // trustworthy", never a partial success.
+        // A broken pagination contract is an untrustworthy result, never a
+        // partial success.
         EngineError::Pagination { .. }
         | EngineError::InvalidPaginationSpec { .. }
         | EngineError::ClientBuild(_)
         | EngineError::InvalidResponse { .. }
         | EngineError::UnexpectedResponse { .. } => (ExitCode::Failure, error.to_string()),
-        // Handled by `classify`; listed so the match stays exhaustive and a
-        // new variant still breaks the build.
+        // Handled by `classify`.
         EngineError::Credential(_)
         | EngineError::InvalidBaseUrl { .. }
         | EngineError::InvalidRequest { .. }
@@ -199,14 +168,9 @@ fn classify_local(error: &EngineError) -> (ExitCode, String) {
 
 /// Map a document-fetch error to a `CliError`.
 ///
-/// A separate function from [`map_engine_error`] on purpose, and not a
-/// delegation to it: the two describe different servers. The Outline
-/// instance is reached with the user's API key, so its 401 means "your key
-/// is wrong" and its DNS failure means "check `OUTLINE_URL`". A spec host
-/// is reached anonymously and has nothing to do with either, so every hint
-/// here talks about the spec SOURCE. Exit codes keep their documented
-/// meaning (a 404 is still "not found", an exhausted 429 is still 8) - it
-/// is the wording, and only the wording, that differs.
+/// Exit codes match [`map_engine_error`]; the hints differ because a spec
+/// host is reached anonymously and has nothing to do with the API key or
+/// `OUTLINE_URL`.
 pub fn map_fetch_error(error: FetchError) -> CliError {
     let (code, message) = classify_fetch(&error);
     CliError::new(code, anyhow::Error::new(error).context(message))
@@ -282,9 +246,6 @@ mod tests {
         }
     }
 
-    /// The question `otl doctor` reports as `reachable`, and why it cannot be
-    /// read off the exit code: `Usage` and `Failure` each cover one error
-    /// that was sent and one that never left the machine.
     #[test]
     fn a_request_that_never_left_is_not_an_answer() {
         // Sent, and answered.
@@ -293,9 +254,7 @@ mod tests {
             origin: "https://docs.example.com".to_string(),
             retries: 3,
         }));
-        // Never sent - and note that this one is `Usage`, the same code as a
-        // parameter the spec rejected, while a response that is not JSON is
-        // `Failure`, the same code as a client that could not be built.
+        // Never sent.
         assert!(!server_answered(&EngineError::InvalidRequest {
             reason: "a header value contains characters that are not valid in HTTP".to_string(),
         }));
@@ -307,8 +266,6 @@ mod tests {
             name: "id".to_string(),
             ty: engine::ir::ParamType::String,
         }));
-        // The exit codes of an unsent and an answered failure can be equal,
-        // which is the whole reason this function exists.
         let unsent = EngineError::InvalidRequest {
             reason: "bad header".to_string(),
         };
@@ -373,8 +330,6 @@ mod tests {
 
     #[test]
     fn maps_invalid_request_to_usage_without_retry_hint() {
-        // A request that never left the machine is a configuration error,
-        // not a network error: exit 2, and no "retry" advice.
         let mapped = map_engine_error(EngineError::InvalidRequest {
             reason: "a header value contains characters that are not valid in HTTP".to_string(),
         });

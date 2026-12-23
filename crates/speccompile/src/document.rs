@@ -1,17 +1,10 @@
 //! Bounded parsing of an untrusted OpenAPI document.
 //!
-//! A JSON document expands when it is parsed (`[0,0,0,...]` costs about
-//! two bytes per element on the wire and forty in a `serde_json::Value`
-//! tree), so a cap on the DOWNLOAD is not a memory limit. Instead:
-//!
-//! 1. **Only what the compiler reads is materialized.** The top level
-//!    keeps `paths` and `components`; every other key is consumed with
-//!    `IgnoredAny`, which parses without building anything.
-//! 2. **What IS materialized is charged against a budget.** Each value
-//!    charges its own approximate heap cost as it is built, and parsing
-//!    stops the moment the total passes [`MAX_PARSED_BYTES`].
-//!
-//! The charge is an estimate; the real peak is asserted by
+//! JSON expands when parsed (`[0,0,...]` is two bytes per element on the
+//! wire and about forty in a `Value`), so a download cap is not a memory
+//! limit. Only `paths` and `components` are materialized, and each value
+//! charges its approximate heap cost as it is built; parsing stops once the
+//! total passes [`MAX_PARSED_BYTES`]. The real peak is asserted by
 //! `crates/otl/tests/memory_bounds.rs`.
 
 use std::cell::Cell;
@@ -22,10 +15,8 @@ use serde_json::{Map, Value};
 
 use crate::CompileError;
 
-/// Ceiling on the estimated heap cost of the parts of a document that are
-/// kept. A real API description of the size this CLI vendors charges about
-/// 2 MiB against it; a document engineered to expand is refused long
-/// before it becomes interesting.
+/// Ceiling on the estimated heap cost of the kept parts of a document. The
+/// vendored spec charges about 2 MiB.
 pub const MAX_PARSED_BYTES: usize = 24 * 1024 * 1024;
 
 /// Approximate cost of one `Value` node, whatever it holds.
@@ -45,12 +36,8 @@ pub(crate) struct Document {
     pub(crate) components: Value,
 }
 
-/// A shrinking allowance, threaded through the parse by seed.
-///
-/// `exhausted` exists so the caller can tell two failures apart: a
-/// document that is not JSON, and a document that is perfectly good JSON
-/// and simply too large. serde hands back only a string, and those two
-/// deserve different messages.
+/// A shrinking allowance, threaded through the parse by seed. `exhausted`
+/// tells "too large" apart from "not JSON", since serde returns only a string.
 struct Budget {
     remaining: Cell<usize>,
     limit: usize,
@@ -95,8 +82,6 @@ pub(crate) fn parse(raw: &str, limit: usize) -> Result<Document, CompileError> {
         .and_then(|document| deserializer.end().map(|()| document));
     match outcome {
         Ok(document) => Ok(document),
-        // Two quite different failures reach here, and "not valid JSON" is
-        // a bad thing to tell someone whose JSON is fine and merely huge.
         Err(_) if budget.exhausted.get() => Err(CompileError::TooLarge {
             document_bytes: raw.len(),
             charged: budget.spent(),
@@ -150,9 +135,7 @@ impl<'de> Visitor<'de> for DocumentVisitor<'_> {
             match key.as_str() {
                 "paths" => paths = map.next_value_seed(ValueSeed(self.0))?,
                 "components" => components = map.next_value_seed(ValueSeed(self.0))?,
-                // Parsed and discarded, allocating nothing: the compiler
-                // reads neither, and an unread key is where a document
-                // engineered to expand puts its payload.
+                // Parsed and discarded without allocating.
                 _ => {
                     map.next_value::<IgnoredAny>()?;
                 }
@@ -263,8 +246,7 @@ mod tests {
         assert!(document.components.pointer("/schemas/S").is_some());
     }
 
-    /// The measured 367 MB case: a huge array under a key the compiler
-    /// never reads. It must cost nothing at all.
+    /// A huge array under a key the compiler never reads costs nothing.
     #[test]
     fn an_unread_key_costs_nothing() {
         let filler = vec!["0"; 200_000].join(",");
@@ -276,16 +258,14 @@ mod tests {
         );
     }
 
-    /// The same payload under a key the compiler DOES read is charged, and
-    /// past the budget it is refused - while parsing, not afterwards.
+    /// The same payload under a key the compiler reads is charged, and
+    /// refused while parsing once past the budget.
     #[test]
     fn expansion_under_a_read_key_is_refused() {
         let filler = vec!["0"; 200_000].join(",");
         let raw = format!(r#"{{"paths":{{"/a.b":[{filler}]}}}}"#);
         let error = parse(&raw, 64 * 1024).expect_err("must be refused");
         let text = error.to_string();
-        // The input is perfectly good JSON: saying otherwise sends the
-        // reader looking for a syntax error that is not there.
         assert!(
             !text.contains("not a valid JSON"),
             "a legal document was called malformed: {text}"

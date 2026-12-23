@@ -1,16 +1,11 @@
-//! What `otl auth logout` asks the SERVER to do: revoke the tokens, and
+//! What `otl auth logout` asks the server to do: revoke the tokens, and
 //! with `--purge` delete the application `otl` registered for itself.
+//! [`crate::auth::logout`] owns the flow and the local removal.
 //!
-//! Split out of [`crate::auth::logout`], which owns the flow and the local
-//! removal. Both halves obey the same two rules:
-//!
-//! - Every request is anchored to the origin the CREDENTIAL recorded for
-//!   itself - a session's token endpoint, a registration's instance - never
-//!   to `OUTLINE_URL`, so a shell pointed at another instance cannot make
-//!   revocation miss the instance that issued the tokens.
-//! - A failure is classified by whether a retry could ever succeed
-//!   ([`OAuthError::is_permanent`]), because that decides both the wording
-//!   and whether the caller keeps the credentials for another attempt.
+//! Every request is anchored to the origin the credential recorded for
+//! itself, never to `OUTLINE_URL`. Failures are classified with
+//! [`OAuthError::is_permanent`], which decides whether the caller keeps the
+//! credentials for another attempt.
 
 use reqwest::blocking::Client as HttpClient;
 
@@ -20,18 +15,9 @@ use crate::auth::logout::Report;
 use crate::auth::oauth::ClientAuth;
 use crate::auth::{dcr, oauth, transport};
 
-/// Ask the server to revoke the stored tokens.
-///
-/// Anchored to the session's OWN origin - the token endpoint it recorded at
-/// login - not to `OUTLINE_URL`. That is the same anchor `dcr::delete` uses
-/// for a registration, and it is the correct one: what the same-origin
-/// check defends against is a tampered credential file, and the baseline
-/// for that is the credential's self-recorded issuer, not an environment
-/// variable the user can point anywhere.
-///
-/// Both tokens are offered: revoking the refresh token is what actually
-/// ends the session, and revoking the access token closes the remaining
-/// window.
+/// Ask the server to revoke both stored tokens, at the revocation endpoint
+/// the session recorded, checked against the session's own token endpoint
+/// origin.
 pub fn revoke_tokens(
     http: &HttpClient,
     session: &OAuthSession,
@@ -41,9 +27,7 @@ pub fn revoke_tokens(
 ) {
     let endpoint_url = match usable_revocation_endpoint(session, profile) {
         Ok(Some(url)) => url,
-        // Nothing to retry: this instance cannot revoke, or the endpoint it
-        // recorded may not be used. Say so and let removal proceed - waiting
-        // would never turn into a successful revocation.
+        // No retry could revoke, so removal proceeds.
         Ok(None) => return report.unrevocable(NO_REVOCATION_ENDPOINT.to_string()),
         Err(error) => return report.unrevocable(error.to_string()),
     };
@@ -55,12 +39,8 @@ pub fn revoke_tokens(
     report.revoked = revoked_any && failures.is_empty();
     for (failure, permanent) in failures {
         if permanent {
-            // The server rejected the credential itself, so no retry can
-            // revoke these tokens; keeping them buys nothing.
             report.unrevocable(failure);
         } else {
-            // The endpoint exists and answered badly: a later attempt can
-            // still work, so this run must not destroy the only copy.
             report.retryable(failure);
         }
     }
@@ -68,8 +48,7 @@ pub fn revoke_tokens(
 
 /// Revoke both tokens, collecting each failure and whether it is permanent.
 ///
-/// The refresh token goes first: it is the root of the session, so if only
-/// one revocation gets through, that is the one worth having.
+/// The refresh token goes first, since it is the root of the session.
 fn revoke_each(
     http: &HttpClient,
     session: &OAuthSession,
@@ -112,9 +91,8 @@ const NO_REVOCATION_ENDPOINT: &str =
 
 /// The revocation endpoint, if there is a usable one.
 ///
-/// `Ok(None)` means the instance never advertised one. `Err` means it
-/// advertised one that may not be used - a plaintext URL, or one that does
-/// not belong to the instance that issued this session.
+/// `Ok(None)` means the instance never advertised one. `Err` means it is
+/// plaintext or not on the origin that issued this session.
 fn usable_revocation_endpoint<'a>(
     session: &'a OAuthSession,
     profile: &str,
@@ -152,18 +130,12 @@ pub fn purge_registration(
     }
     match dcr::delete(http, registration) {
         Ok(true) => report.registration_deleted = true,
-        // No management credential was ever issued: no retry can change
-        // that, so keeping the local record buys nothing.
         Ok(false) => report.unrevocable(
             "the stored registration has no management token, so the \
              application cannot be deleted from the server; ask an admin to \
              remove it (Settings -> Applications)"
                 .to_string(),
         ),
-        // Permanently impossible: the stored management URI is plaintext or
-        // points at another instance, or the server rejected the management
-        // token outright. Saying "retry" here would be false - the same
-        // local rule refuses the same stored value every time.
         Err(error) if error.is_permanent() => report.unrevocable(format!(
             "the application cannot be deleted from the server ({error}). \
              Retrying will not help; run `otl auth login` to re-discover \
@@ -171,9 +143,6 @@ pub fn purge_registration(
              to discard the local record and ask an admin to remove the \
              application"
         )),
-        // The server refused transiently or was unreachable: a later
-        // attempt can work, and the management token is what makes it
-        // possible.
         Err(error) => report.retryable(format!(
             "the application could not be deleted from the server ({error}); \
              `otl auth logout --purge` can be retried"
@@ -219,7 +188,7 @@ mod tests {
         stored.revocation_endpoint = Some("https://evil.example.net/oauth/revoke".to_string());
         let error = usable_revocation_endpoint(&stored, "default")
             .expect_err("an off-origin stored endpoint must be refused");
-        // Anchored to the SESSION's own issuer, not to any ambient URL.
+        // Anchored to the session's own issuer, not to any ambient URL.
         assert!(error.to_string().contains(ORIGIN), "{error}");
     }
     #[test]

@@ -1,11 +1,8 @@
 //! JSON-schema walking: request-body parameters and their facets.
 //!
 //! Request objects stay flat because `key=value` can only address their
-//! top-level properties. The response half - walked recursively and stored
-//! as a bounded pre-order list, so that nested output paths are exposed
-//! without putting recursive containers into the on-disk IR - lives in
-//! [`response`], which shares this module's [`Walk`] and its `$ref`
-//! resolution.
+//! top-level properties. Response fields live in [`response`], which shares
+//! this module's `$ref` resolution.
 
 use std::collections::HashSet;
 
@@ -19,8 +16,7 @@ pub(crate) use response::extract_response_fields;
 
 /// JSON pointer prefix for local component-schema references.
 const COMPONENTS_SCHEMAS_REF: &str = "#/components/schemas/";
-/// Key of the schema map within `components` (no name appended, so no
-/// pointer-escaping question arises for this part).
+/// Key of the schema map within `components`.
 const COMPONENT_SCHEMAS_KEY: &str = "schemas";
 /// Maximum `$ref`/`allOf` expansion depth (guards reference cycles).
 pub const MAX_SCHEMA_DEPTH: usize = 8;
@@ -57,11 +53,8 @@ pub(crate) fn extract_params(
     Ok((params, root_union))
 }
 
-/// Accumulator for one body-schema walk.
-///
-/// `seen` and `required` are hash sets so an untrusted document with tens
-/// of thousands of properties in one schema compiles in linear time;
-/// `params` stays a `Vec` so the output keeps the parser's key order.
+/// Accumulator for one body-schema walk. The sets keep a very wide schema
+/// linear; `params` stays a `Vec` to keep the document's key order.
 struct Walk<'a> {
     components: &'a Value,
     params: Vec<CompiledParam>,
@@ -122,10 +115,7 @@ impl Walk<'_> {
             format: facets.format,
             minimum: facets.minimum,
             maximum: facets.maximum,
-            // SANITIZED, not validated, exactly like an operation summary:
-            // it is display-only text, nothing dispatches on it, and the
-            // same call folds it to one line and caps its length. There is
-            // deliberately no second entry point for this string.
+            // Display-only, so sanitized like an operation summary.
             description: text::sanitize_display(&facets.description),
         })
     }
@@ -167,9 +157,7 @@ impl Walk<'_> {
     }
 
     /// Collect the constraint facets of one property, following `$ref` and
-    /// `allOf` wrappers (a nullable flag or enum is often one level down).
-    ///
-    /// `oneOf`/`anyOf` branches are deliberately not followed: their
+    /// `allOf` wrappers. `oneOf`/`anyOf` branches are not followed: their
     /// constraints are alternatives, not requirements.
     fn facets(&self, prop: &Value) -> Result<Facets, CompileError> {
         let mut facets = Facets::default();
@@ -217,8 +205,6 @@ fn merge_facets(schema: &Value, facets: &mut Facets) {
             facets.format = format.to_string();
         }
     }
-    // First declaration wins, like enum and format: the property's own
-    // prose is more specific than the shared schema it refers to.
     if facets.description.is_empty() {
         if let Some(description) = schema.get("description").and_then(Value::as_str) {
             facets.description = description.to_string();
@@ -243,10 +229,7 @@ struct Facets {
     format: String,
     minimum: Option<f64>,
     maximum: Option<f64>,
-    /// Raw prose, sanitized by the caller. Collected through the same walk
-    /// as everything else so that a description one `$ref` down (the common
-    /// shared-parameter idiom) is found, rather than only the 244 of 259
-    /// that state it directly on the property.
+    /// Raw prose, sanitized by the caller.
     description: String,
 }
 
@@ -259,13 +242,8 @@ fn check_depth(depth: usize) -> Result<(), CompileError> {
 
 /// Resolve a local `#/components/schemas/...` reference.
 ///
-/// The text after the prefix is one JSON Pointer *token*, so it arrives
-/// already escaped per RFC 6901: `~1` stands for `/` and `~0` for `~`. It
-/// therefore has to be UNescaped to recover the schema name - escaping it
-/// again (or indexing with it raw) fails to find any schema whose name
-/// contains either character. Unescaping is done by hand and the map is
-/// indexed directly, which also keeps `/` inside a name from being read as
-/// pointer structure.
+/// The text after the prefix is one RFC 6901 token (`~1` is `/`, `~0` is
+/// `~`), unescaped by hand so the map can be indexed by the real name.
 fn resolve_ref<'a>(reference: &str, components: &'a Value) -> Result<&'a Value, CompileError> {
     let unsupported = || CompileError::UnsupportedRef {
         reference: reference.to_string(),
@@ -283,14 +261,7 @@ fn resolve_ref<'a>(reference: &str, components: &'a Value) -> Result<&'a Value, 
 }
 
 /// Decode one JSON Pointer reference token per RFC 6901, or `None` if it
-/// is not a valid token.
-///
-/// Strict on purpose. A chained `replace("~1", "/").replace("~0", "~")`
-/// silently accepts input that is not a pointer token at all - `A~2B`, a
-/// trailing `~`, an unescaped `/` (which would be pointer STRUCTURE, not
-/// part of a name), or an empty token - and then looks the mangled result
-/// up as a schema name. Accepting a malformed reference from an untrusted
-/// document means resolving to something its author did not write.
+/// is not a valid token (`A~2B`, a trailing `~`, a raw `/`, empty).
 fn unescape_token(token: &str) -> Option<String> {
     if token.is_empty() {
         return None;
@@ -305,8 +276,6 @@ fn unescape_token(token: &str) -> Option<String> {
             '~' => match chars.next() {
                 Some('0') => name.push('~'),
                 Some('1') => name.push('/'),
-                // `~` followed by anything else (or by nothing) is not a
-                // legal escape.
                 _ => return None,
             },
             other => name.push(other),
@@ -440,8 +409,7 @@ mod tests {
     }
 
     /// A schema name containing `/` or `~` is referenced with the RFC 6901
-    /// escapes `~1` / `~0`; the compiler has to decode them, not re-encode
-    /// them.
+    /// escapes `~1` / `~0`.
     #[test]
     fn resolves_refs_whose_schema_name_needs_pointer_escaping() {
         for (name, escaped) in [
@@ -485,9 +453,7 @@ mod tests {
 
         assert_eq!(compiled.ops[0].params.len(), WIDTH);
         assert!(compiled.ops[0].params.iter().all(|param| param.required));
-        // Linear work is milliseconds even in a debug build; a wide margin
-        // keeps this from being load-flaky while still catching a
-        // regression.
+        // Linear work is milliseconds; the wide margin avoids load flakes.
         assert!(
             elapsed < std::time::Duration::from_secs(20),
             "compiling {WIDTH} properties took {elapsed:?}: quadratic again?"

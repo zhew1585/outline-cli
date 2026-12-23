@@ -2,15 +2,8 @@
 //!
 //! > 文件 <800 行（典型 200-400）
 //!
-//! The rule has no test exemption, and the reason is the same for tests as
-//! for sources: nobody reads a 1300-line file, so nobody notices what is
-//! already in it. A duplicate test, or one that contradicts another, hides
-//! there indefinitely.
-//!
-//! Until now the rule was enforced by hand, which meant it was enforced on
-//! whatever the author happened to be looking at. A refactor undertaken
-//! *because* a source file passed 800 lines pushed a test file to 1292 in
-//! the same commit, and nothing said a word.
+//! The rule covers tests too: a duplicate or contradicting test hides in a
+//! file nobody reads end to end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -19,20 +12,14 @@ use std::path::{Path, PathBuf};
 /// Maximum lines in one Rust file.
 const MAX_LINES: usize = 800;
 
-/// Size at which a file should be split before it becomes a problem.
-///
-/// Reported, never enforced. The failure mode this guard exists for is a
-/// file crossing the limit inside an otherwise unrelated commit, and by then
-/// the split is an interruption. Naming the files that are close makes it
-/// possible to do the split while it is still cheap.
+/// Size at which a file should be split while the split is still cheap.
+/// Reported, never enforced.
 const ADVISORY_LINES: usize = 700;
 
 /// Files over the limit that predate this rule being enforced.
 ///
-/// Deliberately a list of exact paths with a stated reason, not a pattern:
-/// a new file cannot join it by accident, and shrinking one of these below
-/// the limit makes this test fail until the entry is removed - so the list
-/// can only get shorter.
+/// Exact paths, not a pattern, so a new file cannot join by accident. An
+/// entry that shrinks below the limit fails the test until it is removed.
 const GRANDFATHERED: &[(&str, &str)] = &[(
     "crates/engine/tests/validation.rs",
     "arrived over the limit from `develop` (799 -> 802 lines there, and \

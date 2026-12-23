@@ -1,6 +1,5 @@
-//! End-to-end: a named profile actually points the request at
-//! that profile's instance, and the precedence order holds at the process
-//! level (not just in the resolver).
+//! End-to-end: a named profile points the request at that profile's
+//! instance, and the precedence order holds at the process level.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,12 +11,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// An empty config directory, shared by every test in this binary.
 ///
-/// Scrubbing `OUTLINE_CONFIG_DIR` is not enough: with it unset the CLI falls
-/// back to the real per-user config directory, and `otl` now looks for a
-/// credential file there before it will build a request channel. A developer
-/// with a stored session would get different results from these tests than
-/// CI does. Leaked in the process's lifetime on purpose - it must outlive
-/// every child command, and the OS reclaims it at exit.
+/// Unsetting `OUTLINE_CONFIG_DIR` is not enough: the CLI would fall back to
+/// the real per-user directory and its credential file. Never dropped, so it
+/// outlives every child command.
 fn isolated_config_dir() -> &'static std::path::Path {
     static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
@@ -48,13 +44,8 @@ fn config_file(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, path)
 }
 
-/// A mock instance that answers `documents.info` ONLY when the bearer token
-/// is its own.
-///
-/// This is the assertion that matters for profile switching: a server that
-/// accepted any token would let one workspace's key be sent to another and
-/// still pass. A request carrying the wrong token gets 401, which the CLI
-/// surfaces as exit code 4.
+/// A mock instance that answers `documents.info` only when the bearer token
+/// is its own. A request carrying the wrong token gets 401 (exit code 4).
 async fn instance(marker: &str, expected_token: &str) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -121,10 +112,8 @@ async fn profile_flag_sends_the_requests_instance_its_own_credential() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_profiles_key_is_never_sent_to_another_profiles_instance() {
-    // With only work's key exported (as the GLOBAL variable or as work's
-    // own), `--profile personal` must not reach personal's instance with
-    // it. The mock records every request, so the test can assert nothing
-    // arrived at all.
+    // With only work's key exported (as the global variable or as work's
+    // own), `--profile personal` must not reach personal's instance with it.
     let personal = instance("from-personal", "key-for-personal").await;
     let (_dir, config) = config_file(&format!(
         "[profiles.work]\nurl = \"http://127.0.0.1:9\"\n\
@@ -368,12 +357,8 @@ fn an_empty_config_override_pins_the_run_to_environment_variables() {
 
 #[test]
 fn an_oauth_profile_does_not_fall_back_to_a_per_profile_api_key() {
-    // Was "only api keys are wired up". OAuth is wired up now, and this is
-    // the behaviour that replaced it: `auth = "oauth"` takes its credential
-    // from the credential file only. The per-profile API key IS exported
-    // here, so a fallback would succeed - and would be authenticating as
-    // something other than what the profile asked for. The remedy named has
-    // to be the one that fills the credential file.
+    // `auth = "oauth"` takes its credential from the credential file only.
+    // The per-profile API key is exported, so a fallback would succeed.
     let (_dir, config) =
         config_file("[profiles.work]\nurl = \"http://127.0.0.1:9\"\nauth = \"oauth\"\n");
     otl()
@@ -397,8 +382,7 @@ fn an_oauth_profile_does_not_fall_back_to_a_per_profile_api_key() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_env_url_pointing_away_from_the_profile_sends_nothing() {
     // The conflict fails before the request channel: a warning cannot
-    // recall a credential already on the wire. The mock proves nothing
-    // arrived at the other instance.
+    // recall a credential already on the wire.
     let elsewhere = instance("from-elsewhere", "key-for-work").await;
     let (_dir, config) = config_file("[profiles.work]\nurl = \"http://127.0.0.1:9\"\n");
     let config_arg = config.to_str().unwrap().to_string();
@@ -441,8 +425,7 @@ async fn an_env_url_pointing_away_from_the_profile_sends_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_url_flag_redirects_a_profile_deliberately() {
-    // The escape hatch: stated in the same command as --profile, so it is a
-    // deliberate redirect rather than an ambient one, and it is allowed even
+    // Stated in the same command as --profile, the redirect is allowed even
     // when OUTLINE_URL is also set.
     let target = instance("from-flag", "key-for-work").await;
     let (_dir, config) = config_file("[profiles.work]\nurl = \"http://127.0.0.1:9\"\n");
@@ -500,9 +483,8 @@ async fn a_matching_env_url_is_not_a_conflict() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
-    // No CONFLICT is reported - that is what this test is about. The one
-    // thing on stderr is the plaintext-key notice, which covers a
-    // profile-scoped variable as well as the global one.
+    // No conflict is reported. The one thing on stderr is the plaintext-key
+    // notice, which covers a profile-scoped variable too.
     assert!(
         !stderr.contains("conflict") && !stderr.contains("deliberately not used"),
         "a conflict was reported for a matching URL: {stderr}"
@@ -519,9 +501,8 @@ async fn a_matching_env_url_is_not_a_conflict() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_without_a_url_cannot_bind_an_env_url() {
-    // The rule from the other side: the env URL is still the resolution
-    // result, but a profile that named no instance cannot have its credential
-    // bound to one, so the key is not released and nothing is sent.
+    // A profile that named no instance cannot have its credential bound to
+    // the env URL, so the key is not released and nothing is sent.
     let ambient = instance("from-ambient", "key-for-work").await;
     let (_dir, config) = config_file("[profiles.work]\nauth = \"api-key\"\n");
     let config_arg = config.to_str().unwrap().to_string();
@@ -560,8 +541,7 @@ async fn a_profile_without_a_url_cannot_bind_an_env_url() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_env_url_equivalent_to_the_profile_url_is_allowed() {
-    // End to end: a trailing slash is the same instance, so it must not
-    // be reported as a conflict.
+    // A trailing slash is the same instance, so it is not a conflict.
     let work = instance("from-work", "key-for-work").await;
     let (_dir, config) = config_file(&format!("[profiles.work]\nurl = \"{}\"\n", work.uri()));
     let config_arg = config.to_str().unwrap().to_string();

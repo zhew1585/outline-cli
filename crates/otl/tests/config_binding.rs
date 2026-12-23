@@ -95,8 +95,8 @@ fn a_profile_reads_its_own_api_key_variable() {
 
 #[test]
 fn the_global_api_key_never_reaches_a_profile() {
-    // The regression that matters: with only the global variable exported,
-    // `--profile personal` must NOT send it to personal's instance.
+    // With only the global variable exported, `--profile personal` must not
+    // send it to personal's instance.
     let (_dir, path) = config_file(TWO_PROFILES);
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("personal".to_string());
@@ -193,8 +193,8 @@ fn two_profiles_sharing_one_variable_name_are_refused() {
     let message = error.to_string();
     assert!(message.contains("OUTLINE_API_KEY_MY_WORK"), "{message}");
 
-    // A profile that does NOT share a variable resolves normally, even
-    // though the colliding pair is still in the same file.
+    // A profile that does not share a variable resolves normally, even
+    // with the colliding pair in the same file.
     let (_dir2, path2) = config_file(
         "[profiles.\"my-work\"]\nurl = \"https://a.example.com\"\n\
          [profiles.\"my.work\"]\nurl = \"https://b.example.com\"\n\
@@ -293,9 +293,8 @@ fn no_profile_means_no_binding_question() {
 
 #[test]
 fn the_gate_still_governs_an_honestly_resolved_flag_redirect() {
-    // The counterpart to the compile-fail cases: a genuine `--url` (the only
-    // way to obtain `UrlSource::Flag`) is still allowed, so the fix closed the
-    // forgery without closing the documented escape hatch.
+    // A genuine `--url`, the only way to obtain `UrlSource::Flag`, is still
+    // allowed to redirect.
     let (_dir, path) = config_file(TWO_PROFILES);
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("work".to_string());
@@ -326,9 +325,8 @@ fn an_unusable_env_url_is_left_to_the_request_channel() {
 
 #[test]
 fn an_unusable_profile_url_is_named_as_the_problem() {
-    // Here the binding genuinely cannot be established, and the profile's own
-    // configuration is what needs fixing - so it must not be reported as
-    // OUTLINE_URL naming a different instance.
+    // The profile's own configuration needs fixing, so this is not reported
+    // as OUTLINE_URL naming a different instance.
     let (_dir, path) = config_file("[profiles.work]\nurl = \"not-a-url\"\n");
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("work".to_string());
@@ -347,14 +345,13 @@ fn an_unusable_profile_url_is_named_as_the_problem() {
     assert!(!message.contains("key-for-work"), "{message}");
 }
 
-/// A source that delegates to another one - the shape a chaining or
-/// fallback credential source has, and the shape the laundering attack took.
+/// A source that delegates to another one, as a chaining or fallback
+/// credential source would.
 struct Delegating<'a>(&'a EnvLayer);
 
 impl otl::config::TokenSource for Delegating<'_> {
     fn fetch(&self, checked: &otl::config::BindingChecked<'_>) -> Result<String, ConfigError> {
-        // The delegate can only be handed the approved settings: they come
-        // out of the proof, not from anywhere this source chose.
+        // The delegate can only be handed the settings inside the proof.
         otl::config::EnvApiKey(self.0).fetch(checked)
     }
 }
@@ -362,8 +359,8 @@ impl otl::config::TokenSource for Delegating<'_> {
 #[test]
 fn a_proof_cannot_be_used_against_settings_it_did_not_approve() {
     // `target` is refused by the gate (env URL names another instance);
-    // `benign` has no profile and passes trivially. Before the fix, a source
-    // could obtain a proof for `benign` and spend it on `target`.
+    // `benign` has no profile and passes trivially. A proof for `benign`
+    // must not be spendable on `target`.
     let (_dir, path) = config_file(TWO_PROFILES);
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("work".to_string());
@@ -398,9 +395,7 @@ fn a_proof_cannot_be_used_against_settings_it_did_not_approve() {
 
 #[test]
 fn a_source_sees_exactly_the_settings_the_gate_approved() {
-    // The positive half: what `fetch` reads out of the proof is the value
-    // `release_token` was called with, so a source cannot be confused about
-    // which instance it is being asked for.
+    // What `fetch` reads out of the proof is what `release_token` got.
     struct Echo;
     impl otl::config::TokenSource for Echo {
         fn fetch(&self, checked: &otl::config::BindingChecked<'_>) -> Result<String, ConfigError> {

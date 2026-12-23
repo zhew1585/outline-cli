@@ -1,19 +1,9 @@
-//! Output helpers for the stable commands, and the one decision they force.
+//! Output helpers for the stable commands.
 //!
-//! There are two functions because the `--json` rule has two halves, and
-//! which half applies is a property of the VALUE, not of the command:
-//!
-//! - a SERVER PAYLOAD round-trips byte for byte. That is the contract a
-//!   caller diffs, replays and verifies against, and scrubbing it would
-//!   quietly change the server's own answer.
-//! - an object `otl` AUTHORED is scrubbed. Nothing round-trips it, and the
-//!   foreign text interpolated into it - an id from a command line, a name
-//!   from a document - is exactly what the scrubber exists for.
-//!
-//! Naming the kind at every call site is what keeps that reviewable. It
-//! also puts this module's two `render` calls where `tests/authored_json.rs`
-//! can register them: `render::render` never names `render_json`, so the
-//! guard could not see this door until it was asked to scan for it.
+//! A server payload is printed verbatim so it round-trips byte for byte. An
+//! object `otl` built is scrubbed, because it interpolates foreign text such
+//! as an id from the command line. Each call site names which kind it has,
+//! and `tests/authored_json.rs` registers the two `render` calls here.
 
 use anyhow::anyhow;
 use serde_json::Value;
@@ -29,14 +19,9 @@ pub fn emit_server(value: &Value, mode: OutputMode) -> Result<(), CliError> {
     stdio::write_data_line(&rendered)
 }
 
-/// Emit an object this CLI built, with every string scrubbed.
-///
-/// Scrubbed in BOTH output states, unlike [`emit_server`]: an authored
-/// object is small and prints as JSON either way, and the hazard - a
-/// terminal-control or bidi sequence in an interpolated value - is the same
-/// on a terminal as in a pipe.
-pub fn emit_authored(value: &Value, mode: OutputMode) -> Result<(), CliError> {
-    let _ = mode;
+/// Emit an object this CLI built, as JSON with every string scrubbed, in
+/// every output mode.
+pub fn emit_authored(value: &Value) -> Result<(), CliError> {
     stdio::write_data_line(&authored(value)?)
 }
 
@@ -52,14 +37,8 @@ mod tests {
 
     use super::*;
 
-    /// The inner defence for an authored object: whatever a caller manages
-    /// to interpolate into one, it reaches the terminal inert.
-    ///
-    /// Today's only such object is `otl fetch attachment`'s `{id,
-    /// signedUrl}`, and its `id` is additionally refused by strict
-    /// validation before any request (pinned in `tests/mcp_parity.rs`). This
-    /// test is what keeps the guarantee when the next authored object
-    /// arrives without that second gate.
+    /// Whatever a caller interpolates into an authored object reaches the
+    /// terminal inert.
     #[test]
     fn an_authored_object_reaches_the_terminal_inert() {
         let hostile = "id\u{1b}]52;c;x\u{7}\u{202e}\u{200f}\u{00ad}";
@@ -79,9 +58,7 @@ mod tests {
         assert!(rendered.contains("\"id\""), "{rendered}");
     }
 
-    /// The other half of the pair is verbatim ON PURPOSE: a server payload
-    /// has to round-trip. Asserted so that "fix" the two functions into one
-    /// fails here.
+    /// A server payload is printed verbatim, so it round-trips.
     #[test]
     fn a_server_payload_is_not_rewritten() {
         let value = serde_json::json!({ "text": "a\u{202e}b" });

@@ -1,11 +1,9 @@
 //! What is allowed to hold credentials: permissions, file type, ownership,
 //! and the directory around them.
 //!
-//! Split out of [`crate::auth::secret_file`], which owns the read/write
-//! primitives. The rule these checks exist to enforce is that NOTHING is
-//! trusted by pathname: every judgement here is made about an already-open
-//! descriptor, so a path swapped between the check and the use cannot get
-//! past it.
+//! [`crate::auth::secret_file`] owns the read/write primitives. Nothing is
+//! trusted by pathname: judgements are made about an already-open
+//! descriptor, so a path swapped between check and use cannot get past.
 
 use std::fs::{self, DirBuilder};
 use std::path::Path;
@@ -15,9 +13,8 @@ use crate::auth::paths::{DIR_MODE, FORBIDDEN_MODE_BITS};
 use crate::auth::secret_file::display;
 
 /// Directory permission bits that make a credential directory unusable:
-/// group- or other-WRITE. Write access is what lets another user swap the
-/// credential file or the refresh lock; read access is governed by the
-/// files' own 0600, so a conventional 0755 `~/.config` is fine.
+/// group- or other-write, which lets another user swap the credential file
+/// or the refresh lock. Read access is fine (`~/.config` at 0755).
 const DIR_FORBIDDEN_WRITE_BITS: u32 = 0o022;
 
 /// What the platform can say about a credential file's permissions.
@@ -43,8 +40,7 @@ pub enum Permissions {
 }
 
 impl Permissions {
-    /// One line for `auth info` / `doctor`, stating the platform truth
-    /// rather than a comfortable fiction.
+    /// One line for `auth info` / `doctor`.
     pub fn describe(&self) -> String {
         match self {
             Self::OwnerOnly { mode } => format!("{mode} (owner read/write only)"),
@@ -64,19 +60,11 @@ impl Permissions {
 
 /// Inspect the permissions of a credential file without reading it.
 ///
-/// Does NOT follow symlinks, and that is the whole point of using
-/// `symlink_metadata` here. The read path opens the file `O_NOFOLLOW` and
-/// refuses a link outright, so a report built on link-following metadata
-/// answers a different question than the one every actual read answers. A
-/// DANGLING link was the case that made the difference visible: following it
-/// fails with `NotFound`, so the path looked empty ("file does not exist
-/// yet", nothing wrong) while every read of it failed - a report that
-/// contradicted the command it was describing.
+/// Does not follow symlinks, matching the read path's `O_NOFOLLOW`: a
+/// dangling link must not report `Missing` for a path every read fails on.
 pub fn permissions(path: &Path) -> Permissions {
     match fs::symlink_metadata(path) {
-        // A link is never a credential file, whatever it points at, so
-        // there are no permission bits worth classifying: the link's own
-        // mode says nothing about the target, and the target is refused.
+        // A link is never a credential file, whatever it points at.
         Ok(metadata) if metadata.file_type().is_symlink() => Permissions::Unknown {
             reason: "it is a symbolic link, and a credential file is never one".to_string(),
         },
@@ -103,18 +91,9 @@ pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
 
 /// Create `dir` if needed, then require it to be safe to keep secrets in.
 ///
-/// Only the final component is CREATED with owner-only permissions: the
-/// parents are ordinary configuration directories (`~/.config`), and forcing
-/// 0700 onto them would be a surprising side effect.
-///
-/// An existing directory is not re-permissioned - silently changing
-/// someone's home directory is overreach - but it IS validated, and the
-/// line is drawn at WRITE access. A directory another user can write to
-/// lets them replace anything inside it: the credential file, and the lock
-/// file that makes token refresh single-flight. Read access to the
-/// directory is harmless (the credential file's own 0600 governs that), so
-/// the common `~/.config` at 0755 passes untouched while a 0777 or
-/// foreign-owned directory is refused.
+/// Only the final component is created owner-only; parents such as
+/// `~/.config` are left alone. An existing directory is validated with
+/// `require_private_dir`, never re-permissioned.
 pub fn ensure_dir(dir: &Path) -> Result<(), StoreError> {
     if !dir.is_dir() {
         create_dir(dir)?;
@@ -150,10 +129,8 @@ fn dir_builder() -> DirBuilder {
     builder
 }
 
-/// Refuse a credential directory anyone but its owner can write to.
-///
-/// Checked on the OPENED directory, so the answer describes the directory
-/// the subsequent operations will actually use.
+/// Refuse a credential directory anyone but its owner can write to, or that
+/// another user owns. Checked on the opened directory.
 pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     use std::fs::File;
     use std::os::unix::fs::MetadataExt;
@@ -190,11 +167,8 @@ pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The directory's octal mode, or `None` when it cannot be read.
-///
-/// Reported rather than judged: [`require_private_dir`] decides usability,
-/// this exists so a health report can state the real mode instead of a
-/// reassuring label.
+/// The directory's octal mode, or `None` when it cannot be read. For health
+/// reports; [`require_private_dir`] decides usability.
 pub fn directory_mode(dir: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -209,11 +183,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// `permissions` must answer the question the READ path asks, which is
-    /// asked with `O_NOFOLLOW`: is the thing at this path a file this program
-    /// wrote? A link never is, whatever it points at - and while this
-    /// followed links, a dangling one reported `Missing`, i.e. "nothing
-    /// there, nothing wrong", for a path every read failed on.
+    /// `permissions` answers what the `O_NOFOLLOW` read path asks.
     #[test]
     fn a_symlink_is_never_classified_by_the_permissions_of_its_target() {
         let dir = tempfile::tempdir().unwrap();

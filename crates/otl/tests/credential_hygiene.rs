@@ -1,10 +1,7 @@
-//! The credential file's permissions, atomicity, locking and
-//! secrecy, as observed from outside the module that implements them.
-//!
-//! These checks live here rather than next to the code for two reasons:
-//! directory enumeration is forbidden under `crates/*/src` by the startup
-//! guard, and a few of them run the real binary, which is what a user
-//! actually experiences.
+//! The credential file's permissions, atomicity, locking and secrecy, as
+//! observed from outside the module that implements them. They live here
+//! because the startup guard forbids directory enumeration under
+//! `crates/*/src`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -81,9 +78,7 @@ fn an_atomic_write_leaves_no_temporary_file_behind() {
 
 #[test]
 fn a_replaced_file_is_never_observed_half_written() {
-    // The rename is the only publication point, so any reader either sees
-    // the whole old content or the whole new content. Simulated by
-    // interleaving readers with writers of different lengths.
+    // The rename is the only publication point.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("credentials.toml");
     let short = "v = 1\n";
@@ -104,13 +99,11 @@ fn a_replaced_file_is_never_observed_half_written() {
 
 #[test]
 fn a_temporary_file_is_created_owner_only_too() {
-    // A temp file wide open even briefly would be a readable window; the
-    // proof is that the renamed result carries the temp file's own bits.
+    // The renamed result carries the temp file's own bits.
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("credentials.toml");
-    // A permissive umask must not widen the file either.
     secret_file::write_atomic(&path, "x = 1\n").unwrap();
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "got {mode:04o}");
@@ -136,7 +129,7 @@ fn a_command_needing_credentials_refuses_an_over_wide_file_with_a_fix_command() 
         "no fix command: {stderr}"
     );
     assert!(!stderr.contains(SECRET), "credential leaked: {stderr}");
-    // Not silently repaired, and not silently used.
+    // Not silently repaired.
     let mode = fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
     assert_eq!(
         mode, 0o644,
@@ -188,15 +181,12 @@ fn auth_info_never_prints_a_credential_or_a_fragment_of_one() {
             "{fragment:?} appears in auth info output: {printed}"
         );
     }
-    // It does say where things are and which kinds exist.
     assert!(printed.contains("credentials.toml"), "{printed}");
     assert!(printed.contains("oauth"), "{printed}");
 }
 
 #[test]
 fn the_credential_health_report_is_reusable_by_doctor() {
-    // `otl doctor` belongs to another epic; this is the seam it must call
-    // rather than re-deriving any of it.
     let dir = tempfile::tempdir().unwrap();
     let store = seed(dir.path());
     let health = report::credential_health(&store);
@@ -224,8 +214,6 @@ fn the_platform_permission_description_matches_the_platform() {
 
 #[test]
 fn concurrent_refreshes_are_serialized_by_the_lock_file() {
-    // The property the refresh path depends on: while one holder has the
-    // lock, no other can take it, and it becomes free again afterwards.
     let dir = tempfile::tempdir().unwrap();
     let held = CredentialLock::acquire(dir.path()).unwrap();
 
@@ -283,7 +271,6 @@ fn set_key_stores_a_key_owner_only_and_reports_where() {
         !stdout.contains("TESTKEY") && !stderr.contains("TESTKEY"),
         "the key was echoed back: {stdout} {stderr}"
     );
-    // And it is the key that got stored.
     let stored = CredentialStore::at(dir.path().to_path_buf())
         .load()
         .unwrap();
@@ -312,17 +299,10 @@ fn set_key_with_empty_input_stores_nothing() {
     );
 }
 
-// --- finding [7]: every writer takes the same lock -------------------------
-
 #[test]
 fn a_read_modify_write_cannot_clobber_a_concurrent_rotation() {
-    // The reported lost update: a writer that snapshots the file, waits,
-    // and then saves would put back the token another process has already
-    // rotated - and the server has already retired the old one, so the next
-    // refresh fails and the user has to log in again.
-    //
-    // `update` closes that by loading INSIDE the lock: the closure only
-    // ever sees current state.
+    // Writing back a stale snapshot would restore a refresh token the server
+    // already retired. `update` loads inside the lock.
     let dir = tempfile::tempdir().unwrap();
     let store = CredentialStore::at(dir.path().to_path_buf());
 
@@ -356,7 +336,7 @@ fn a_read_modify_write_cannot_clobber_a_concurrent_rotation() {
         )
         .unwrap();
 
-    // Now the first writer adds an API key. It must NOT write `stale` back.
+    // Now the first writer adds an API key. It must not write `stale` back.
     store
         .update(
             |file: &mut CredentialFile| -> Result<(), otl::auth::error::StoreError> {
@@ -383,8 +363,6 @@ fn a_read_modify_write_cannot_clobber_a_concurrent_rotation() {
 
 #[test]
 fn an_update_runs_under_the_credential_lock() {
-    // If `update` did not hold the lock, this nested acquisition would
-    // succeed and the transaction guarantee would be fictional.
     let dir = tempfile::tempdir().unwrap();
     let store = CredentialStore::at(dir.path().to_path_buf());
     let observed = store
@@ -414,9 +392,7 @@ fn rotating_session(access: &str, refresh: &str) -> OAuthSession {
 
 #[test]
 fn set_key_does_not_lose_a_rotation_that_happened_while_it_waited() {
-    // End-to-end version of the same race, through the real binary: the key
-    // is read from stdin first and the file is re-read under the lock, so a
-    // rotation that lands in between survives.
+    // The same race through the real binary.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -457,37 +433,19 @@ fn set_key_does_not_lose_a_rotation_that_happened_while_it_waited() {
         Some("refresh-9"),
         "set-key clobbered the stored session"
     );
-    // And it recorded which instance the key is for.
     assert_eq!(profile.origin.as_deref(), Some(INSTANCE));
 }
 
-// ---------------------------------------------------------------------------
-// A malformed credential file is described by POSITION only.
-//
-// The config file (`config.toml`) and the credential file are parsed by the
-// same crate, but they do not share a diagnostic rule and must not. The
-// config side CLASSIFIES the parser's message (`config::file`'s
-// `classify_parse_error`) and, for a recognised wording, says which kind of
-// mistake it was - useful, and safe there because a credential is refused
-// from that file outright. The credential file is nothing BUT credentials,
-// and several of those parser wordings quote the offending value
-// (`unknown variant \`<token>\``, `invalid type: string "<token>"`), so this
-// side keeps only line and column and never consults the classifier at all.
-//
-// Asserted per wording rather than in general, because the danger is
-// specifically that the two rules get "unified" later by someone who sees
-// two parsers and one crate.
-// ---------------------------------------------------------------------------
+// A malformed credential file is described by position only. Unlike the
+// config file, it must not use `classify_parse_error`: several parser
+// wordings quote the offending value, and here every value is a credential.
 
 /// Every parser wording `config`'s classifier recognises, as a credential
 /// file that provokes it while holding [`SECRET`].
 fn malformed_credential_files() -> Vec<(&'static str, String)> {
     vec![
-        // An unknown KEY is not in this list on purpose: the credential
-        // file tolerates one (the `version` gate is what refuses a format
-        // this build cannot read, so a downgrade must not choke on a key a
-        // newer build added). Every wording below is one the parser does
-        // produce here.
+        // No unknown key: the credential file tolerates one, so a downgrade
+        // does not choke on a key a newer build added.
         (
             "missing field",
             format!("version = 1\n[profiles.default.oauth]\naccess_token = \"{SECRET}\"\n"),
@@ -533,9 +491,7 @@ fn a_malformed_credential_file_is_reported_without_any_of_its_content() {
             !message.contains(SECRET),
             "{what}: the diagnostic quoted the credential: {message}"
         );
-        // Not even a fragment: the sanitizer's own threshold is four
-        // characters, so anything shorter is not a leak, and anything at or
-        // above it is.
+        // Not even a fragment at the sanitizer's four-character threshold.
         for window in SECRET.as_bytes().windows(4) {
             let fragment = String::from_utf8_lossy(window).to_string();
             assert!(
@@ -543,7 +499,6 @@ fn a_malformed_credential_file_is_reported_without_any_of_its_content() {
                 "{what}: the diagnostic leaked {fragment:?}: {message}"
             );
         }
-        // And it is still actionable: it says where to look.
         assert!(
             message.contains("syntax error"),
             "{what}: the diagnostic does not say what went wrong: {message}"
@@ -555,11 +510,8 @@ fn a_malformed_credential_file_is_reported_without_any_of_its_content() {
 fn the_credential_files_parse_rule_does_not_borrow_the_config_files_wording() {
     use std::os::unix::fs::PermissionsExt;
 
-    // The config file's classifier turns a recognised parser message into a
-    // description of the mistake ("unknown key", "a key was given a value of
-    // the wrong type", ...). None of those descriptions may appear here: if
-    // one does, this side has started consulting the classifier, and the
-    // wordings that quote the offending value would come with it.
+    // Any of the config classifier's descriptions here means this side
+    // consults the classifier.
     const CONFIG_SIDE_DESCRIPTIONS: &[&str] = &[
         "unknown key",
         "outside its fixed set of choices",

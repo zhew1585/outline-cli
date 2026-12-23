@@ -1,8 +1,7 @@
 //! `otl auth login`: discovery, client acquisition, consent, storage.
 //!
-//! Stories 2.1 and 2.2. The browser is played by the test - see
-//! `oauth_harness` - so the real port binding, state check and code
-//! exchange are all exercised.
+//! The test plays the browser (see `oauth_harness`), so the real port
+//! binding, state check and code exchange are exercised.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -301,7 +300,7 @@ async fn a_denied_authorization_is_reported_and_stores_nothing() {
 
 // --- transport and issuer refusals before any credential moves ------
 
-// --- finding [2]: plaintext transport --------------------------------------
+// --- plaintext transport --------------------------------------
 
 #[test]
 fn a_plaintext_remote_instance_is_refused_before_any_request() {
@@ -314,15 +313,14 @@ fn a_plaintext_remote_instance_is_refused_before_any_request() {
     assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
     assert!(stderr.contains("https://"), "stderr: {stderr}");
     assert!(stderr.contains("instance URL"), "stderr: {stderr}");
-    // Refused locally, so no DNS lookup or connection was attempted: the
-    // message is about transport, not about the network.
+    // Refused locally, before any DNS lookup or connection.
     assert!(!stderr.contains("network error"), "stderr: {stderr}");
 }
 
 #[test]
 fn a_plaintext_localhost_by_name_is_refused_too() {
-    // `localhost` is a NAME: a resolver or hosts file can point it
-    // elsewhere, so only IP literals get the loopback exception.
+    // `localhost` is a name a resolver can point elsewhere, so only IP
+    // literals get the loopback exception.
     let dir = tempfile::tempdir().unwrap();
     let output = otl(dir.path(), "http://localhost:3000")
         .args(["auth", "login", "--no-browser"])
@@ -333,7 +331,7 @@ fn a_plaintext_localhost_by_name_is_refused_too() {
     assert!(stderr.contains("127.0.0.1"), "stderr: {stderr}");
 }
 
-// --- finding [12]: RFC 8414 issuer ----------------------------------------
+// --- RFC 8414 issuer ----------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_metadata_document_claiming_another_issuer_is_refused() {

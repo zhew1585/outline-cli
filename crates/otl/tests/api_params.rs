@@ -16,11 +16,8 @@ use common::isolate;
 /// Nothing listens here; validation must fail before any network attempt.
 const CLOSED_PORT_URL: &str = "http://127.0.0.1:9";
 
-/// `otl` with valid-looking config pointing at a closed port.
-///
-/// `common::isolate` shuts off the credential file, the user config file, the
-/// selected profile, the plaintext-key notice and the spec cache - validation
-/// is asserted against the facets of the spec compiled into the binary.
+/// `otl` with valid-looking config pointing at a closed port, validating
+/// against the spec compiled into the binary.
 fn otl_offline() -> Command {
     let mut cmd = Command::cargo_bin("otl").unwrap();
     isolate(&mut cmd)
@@ -90,9 +87,7 @@ fn missing_required_param_exits_2_before_network() {
         .failure()
         .code(2)
         .stdout(predicate::str::is_empty());
-    // Through `common::error_message`, because stdout is a pipe here: the
-    // terminating error is the structured form, and `"id"` reaches the raw
-    // buffer as `\"id\"`.
+    // stdout is a pipe, so the error is structured and `"id"` arrives escaped.
     let message = common::error_message(&assert.get_output().stderr);
     assert!(message.contains("\"id\""), "{message}");
     assert!(message.contains("string"), "{message}");
@@ -158,9 +153,8 @@ fn bad_boolean_value_exits_2() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn body_file_is_passed_through_verbatim_skipping_kv_validation() {
-    // The file deliberately omits the required `id` and uses an unknown
-    // field: --body bypasses k=v assembly and validation entirely, and the
-    // bytes arrive unmodified (key order preserved).
+    // No `id` and an unknown field: --body skips validation, and the bytes
+    // arrive unmodified.
     let raw = r#"{"zeta": 1, "alpha": {"nested": [true, null]}}"#;
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -235,12 +229,11 @@ fn body_with_invalid_json_exits_2_naming_the_file() {
         .stderr(predicate::str::contains("not valid JSON"));
 }
 
-// --- Finding 1: operations whose body is not application/json ------------
+// --- operations whose body is not application/json ------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn multipart_operation_exits_2_without_making_a_request() {
-    // A catch-all mock that must never be hit: wiremock verifies the
-    // expectation when the server is dropped at the end of the test.
+    // wiremock verifies `expect(0)` when the server is dropped.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {} })))
@@ -275,7 +268,7 @@ fn multipart_operation_rejects_a_raw_body_too() {
         .stderr(predicate::str::contains("multipart/form-data"));
 }
 
-// --- Finding 2: root-level oneOf/anyOf operations ------------------------
+// --- root-level oneOf/anyOf operations ------------------------
 
 #[test]
 fn union_body_operation_refuses_key_value_args() {
@@ -318,7 +311,7 @@ async fn union_body_operation_accepts_a_raw_body() {
     assert.success();
 }
 
-// --- Finding 3: enum, nullable and numeric bounds ------------------------
+// --- enum, nullable and numeric bounds ------------------------
 
 #[test]
 fn unknown_enum_value_exits_2_listing_allowed_values() {
@@ -377,7 +370,7 @@ async fn nullable_param_sends_json_null() {
     assert.success();
 }
 
-// --- Finding 4: server error text on raw-body requests ------------------
+// --- server error text on raw-body requests ------------------
 
 /// A wiremock server that rejects everything, echoing `message` back.
 async fn rejecting_server(message: &str) -> MockServer {
@@ -415,8 +408,7 @@ async fn body_request_withholds_the_server_message() {
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // A rejected 4xx is exit code 3 in the published table (docs/exit-codes.md);
-    // withholding the message changes what is printed, never the class.
+    // Withholding the message never changes the exit class.
     assert_eq!(output.status.code(), Some(3), "stderr: {stderr}");
     assert_eq!(stderr.matches(secret).count(), 0, "secret leaked: {stderr}");
     assert!(!stdout.contains(secret), "stdout leaked: {stdout}");
@@ -431,8 +423,8 @@ async fn body_request_withholds_the_server_message() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn body_request_withholds_escaped_and_overlapping_secrets() {
-    // Both PoCs that defeated substring redaction: a secret whose JSON
-    // encoding differs from its decoded form, and overlapping values.
+    // Cases that defeat substring redaction: a secret whose JSON encoding
+    // differs from its decoded form, and overlapping values.
     let cases = [
         (
             r#"{"password":"LONG\"SECRET-123"}"#,
@@ -530,9 +522,8 @@ fn invalid_uuid_format_exits_2_naming_the_format() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn pattern_constrained_value_is_still_sent() {
-    // Documented deferral: `templates.update` color declares a regex
-    // pattern that is deliberately not compiled into the IR, so `red`
-    // reaches the server instead of being rejected locally.
+    // Regex patterns are not compiled into the IR, so `red` reaches the
+    // server.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/templates.update"))
@@ -597,7 +588,7 @@ fn no_validate_still_rejects_unknown_and_missing_params() {
     }
 }
 
-// --- Finding 5: malformed key=value must not echo the argument -----------
+// --- malformed key=value must not echo the argument -----------
 
 #[test]
 fn malformed_argument_never_echoes_its_text() {
@@ -641,7 +632,7 @@ fn unknown_param_error_never_echoes_the_value() {
     );
 }
 
-// --- Finding 6: exact JSON numbers --------------------------------------
+// --- exact JSON numbers --------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn large_integer_is_sent_without_precision_loss() {
@@ -676,12 +667,11 @@ fn inexact_number_exits_2() {
         .stderr(predicate::str::contains("--body"));
 }
 
-// --- Finding 7: --body size cap -----------------------------------------
+// --- --body size cap -----------------------------------------
 
 #[test]
 fn oversize_body_file_exits_2_before_reading_it_all() {
-    // Build a valid JSON array just over the cap in a temp dir (never in
-    // the repo), then assert a clean usage error rather than an OOM.
+    // A valid JSON array just over the cap.
     let cap = otl::commands::api::MAX_BODY_FILE_BYTES;
     let filler = "\"aaaaaaaa\",";
     let count = (cap as usize / filler.len()) + 2;

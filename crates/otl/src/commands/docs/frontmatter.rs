@@ -1,11 +1,8 @@
 //! YAML frontmatter: written by `otl docs export`, removed by `otl docs
 //! create` and `otl docs update`.
 //!
-//! An exported file has to say WHICH document it is, or a local copy is a
-//! dead end: the file name is a sanitized derivative of the title, so it
-//! cannot be turned back into an id, and a directory of markdown carries no
-//! record of where it came from. The block this module writes closes that
-//! loop:
+//! A file name cannot be turned back into a document id, so each exported
+//! file carries a block naming its document:
 //!
 //! ```text
 //! ---
@@ -17,38 +14,15 @@
 //! ---
 //! ```
 //!
-//! # It is removed on the way back in, not just written on the way out
+//! [`split`] removes it from every body read back in, so round trips do not
+//! pile blocks into the document. Every string is double-quoted, since a
+//! title can change what a plain YAML scalar means.
 //!
-//! Metadata that a write pushes back into the document BODY is worse than
-//! no metadata: every round trip would bury another block at the top of the
-//! page. So [`split`] runs on every body `otl docs create` and `otl docs
-//! update` read, and the block never reaches the server as text.
-//!
-//! # Every string is double-quoted, on purpose
-//!
-//! A title is server-controlled text. It can start with `-`, contain a `:`,
-//! be the word `null`, or look like a number - each of which changes what a
-//! plain YAML scalar MEANS. Quoting every string (and escaping what has to
-//! be escaped) makes the block's meaning independent of what the title
-//! happens to say. `revision` is the one unquoted value, because it is a
-//! number and reads as one.
-//!
-//! # Detection is conservative in the other direction
-//!
-//! A markdown document may legitimately open with `---` - a horizontal
-//! rule, or a thematic break before a second one. Stripping that as
-//! frontmatter would silently delete a chunk of somebody's document on the
-//! way to the server, which is the worst failure this module could have:
-//! nothing about the result looks wrong until the paragraph is missed.
-//!
-//! So [`split`] removes a leading block only when all three hold: it is
-//! fenced on BOTH sides, every line inside it is a `key: value` pair, and
-//! one of those keys is `outline_id` or `outline_url_id`. That third
-//! condition is what makes the removal provably about THIS CLI's block -
-//! no horizontal rule and no other tool's frontmatter declares an
-//! `outline_id`. A file whose frontmatter carries neither key is somebody
-//! else's metadata, and it is sent to the server as the body it appears to
-//! be. Visible and correctable beats silent and not.
+//! A markdown document may open with `---` as a horizontal rule, and
+//! stripping that would silently delete text. So [`split`] removes a block
+//! only when it is fenced on both sides, every line is `key: value`, and it
+//! declares `outline_id` or `outline_url_id`. Other tools' frontmatter is
+//! sent as body.
 
 use serde_json::Value;
 
@@ -71,27 +45,20 @@ const REVISION_KEY: &str = "revision";
 
 /// Longest frontmatter block [`split`] will consider, in lines.
 ///
-/// A bound rather than a rule about content: without one, a document whose
-/// first line is `---` and which never closes the block would be scanned to
-/// the end before being (correctly) passed through. The cap keeps that cost
-/// proportional to a frontmatter block rather than to a document.
+/// Keeps an unclosed leading `---` from being scanned to the end of the
+/// document.
 const MAX_BLOCK_LINES: usize = 64;
 
 /// What a leading frontmatter block told us about the document.
 ///
-/// Only the fields a write can ACT on are parsed. Everything else in the
-/// block is removed from the body and otherwise ignored: this is not a
-/// general YAML reader, and pretending otherwise would invite callers to
-/// depend on parsing this module does not do.
+/// Only the fields a write acts on are parsed; the rest of the block is
+/// removed and ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrontMatter {
     /// `outline_id` - the document's UUID.
     pub id: Option<String>,
-    /// `outline_url_id` - the short id from the document's URL.
-    ///
-    /// Kept because a caller may name the document either way, so a command
-    /// line id that disagrees with `outline_id` is not yet a conflict: it
-    /// may be this.
+    /// `outline_url_id` - the short id from the document's URL, which a
+    /// caller may use instead of the UUID.
     pub url_id: Option<String>,
     /// `revision` - which version of the document this copy was taken from.
     pub revision: Option<u64>,
@@ -100,21 +67,10 @@ pub struct FrontMatter {
 impl FrontMatter {
     /// Whether `candidate` names the document this block describes.
     ///
-    /// Every spelling of a document id that the rest of this CLI accepts
-    /// has to be accepted here too, or the check invents a conflict where
-    /// there is none and refuses a write that was perfectly correct. There
-    /// are three, and Outline's URLs are why:
-    ///
-    /// - the UUID;
-    /// - the bare `urlId` (`engKBTOaWe`);
-    /// - the SLUG a URL actually carries, which is the title slugified and
-    ///   the `urlId` appended (`billing-dunning-engKBTOaWe`). This is the
-    ///   form a person copies, and it is the one a literal comparison
-    ///   misses - it was reported as a false conflict against a block whose
-    ///   `outline_id` was the same document's UUID.
-    ///
-    /// A block that names no id at all cannot contradict anything, so it
-    /// matches.
+    /// Accepts every spelling the rest of the CLI accepts: the UUID, the
+    /// bare `urlId` (`engKBTOaWe`), and the URL slug
+    /// (`billing-dunning-engKBTOaWe`). A block that names no id matches
+    /// anything.
     pub fn names(&self, candidate: &str) -> bool {
         if self.id.is_none() && self.url_id.is_none() {
             return true;
@@ -126,9 +82,8 @@ impl FrontMatter {
         let Some(url_id) = self.url_id.as_deref() else {
             return false;
         };
-        // A slug ends in the url id after a hyphen. Requiring the hyphen
-        // keeps this from matching a different id that merely ends in the
-        // same characters.
+        // A slug ends in the url id after a hyphen; requiring the hyphen
+        // rejects ids that merely end in the same characters.
         candidate == url_id
             || candidate
                 .strip_suffix(url_id)
@@ -143,12 +98,8 @@ impl FrontMatter {
 
 /// The frontmatter block for one `documents.info` response.
 ///
-/// `None` when the response carried none of the fields - an empty block
-/// would be a fence around nothing, and a file is better off without it.
-///
-/// Absent fields are omitted rather than written as `null`, matching what
-/// the write receipt does: absent and null are different claims, and only
-/// the server gets to make the second one.
+/// `None` when the response carried none of the fields. Absent fields are
+/// omitted rather than written as `null`.
 pub fn block(document: &Value) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     for (key, pointer) in [(ID_KEY, "/id"), (URL_ID_KEY, "/urlId"), ("title", "/title")] {
@@ -156,9 +107,7 @@ pub fn block(document: &Value) -> Option<String> {
             lines.push(format!("{key}: {}", quote(text)));
         }
     }
-    // A revision is a number and is written as one, so a sync script can
-    // compare it without unquoting. A server that sends something else for
-    // it is not describing a revision, and the key is left out.
+    // Written unquoted; a non-numeric revision is left out.
     if let Some(revision) = document.pointer("/revision").and_then(Value::as_u64) {
         lines.push(format!("{REVISION_KEY}: {revision}"));
     }
@@ -174,23 +123,16 @@ pub fn block(document: &Value) -> Option<String> {
 /// Split a leading frontmatter block off a document body.
 ///
 /// Returns the block's parsed fields (when there was one) and the body
-/// without it. The single blank line the writer puts between the closing
-/// fence and the body is consumed too, so a file this module wrote comes
-/// back byte-identical to the body it was built from.
-///
-/// Every rejection returns the input unchanged, which is the safe
-/// direction: the cost of not recognizing a block is a visible stray block
-/// in the document, and the cost of recognizing one that is not there is a
-/// silently deleted paragraph.
+/// without it. The blank line the writer puts after the closing fence is
+/// consumed too, so an exported body round-trips byte-identical. Every
+/// rejection returns the input unchanged.
 pub fn split(text: &str) -> (Option<FrontMatter>, &str) {
     let Some(rest) = strip_line(text, FENCE) else {
         return (None, text);
     };
     let mut body = rest;
     let mut front = FrontMatter::default();
-    // Whether the block declared an id key at all - see the module docs on
-    // why an id key, present or empty, is what identifies the block as this
-    // CLI's rather than a horizontal rule.
+    // Whether the block declared an id key, even an empty one.
     let mut identified = false;
     for _ in 0..MAX_BLOCK_LINES {
         let (line, after) = next_line(body);
@@ -198,15 +140,11 @@ pub fn split(text: &str) -> (Option<FrontMatter>, &str) {
             if !identified {
                 return (None, text);
             }
-            // The blank line the writer emits after the fence belongs to
-            // the block, not to the document.
             let after = strip_line(after, "").unwrap_or(after);
             return (Some(front), after);
         }
         let Some((key, value)) = entry(line) else {
-            // Not a `key: value` line, so this was never a frontmatter
-            // block - most likely a document opening with a horizontal
-            // rule. Hand back what came in.
+            // Not frontmatter, most likely a horizontal rule.
             return (None, text);
         };
         identified |= absorb(&mut front, key, value);
@@ -236,10 +174,7 @@ fn non_empty(text: String) -> Option<String> {
 
 /// The last path segment of `candidate`, or `candidate` itself.
 ///
-/// A document id never contains a slash, so this is a no-op for one and
-/// reduces a pasted URL to the slug at its end. Whether the API accepts a
-/// whole URL is not this function's business: comparing the two ids is,
-/// and a URL and a slug name the same document.
+/// Reduces a pasted URL to the slug at its end; a no-op for a bare id.
 fn tail(candidate: &str) -> &str {
     let trimmed = candidate.trim_end_matches('/');
     match trimmed.rsplit_once('/') {
@@ -250,9 +185,7 @@ fn tail(candidate: &str) -> &str {
 
 /// `text` with a leading line equal to `expected` (ignoring a trailing
 /// carriage return) removed, or `None` when the first line is something
-/// else.
-///
-/// An `expected` of `""` therefore consumes one blank line.
+/// else. An `expected` of `""` consumes one blank line.
 fn strip_line<'a>(text: &'a str, expected: &str) -> Option<&'a str> {
     let (line, rest) = next_line(text);
     (line.trim_end_matches('\r') == expected).then_some(rest)
@@ -269,17 +202,13 @@ fn next_line(text: &str) -> (&str, &str) {
 /// The key and value of one `key: value` line, or `None` when the line is
 /// not one.
 ///
-/// A blank line inside a block is allowed and carries nothing, so it comes
-/// back as a key that matches nothing. Anything else - prose, a list item,
-/// an indented continuation - is what tells [`split`] this is not
-/// frontmatter.
+/// A blank line comes back as a key that matches nothing.
 fn entry(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_end_matches('\r');
     if line.trim().is_empty() {
         return Some(("", ""));
     }
-    // Indentation would mean a nested value, which this module does not
-    // write and will not guess at.
+    // Indentation would mean a nested value, which is never written.
     if line.starts_with(char::is_whitespace) {
         return None;
     }
@@ -293,10 +222,8 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 
 /// One YAML scalar as its string value.
 ///
-/// Handles the two quoted forms this module writes or a person would type,
-/// and passes a plain scalar through trimmed. Not a YAML parser: an
-/// unterminated quote is treated as plain text rather than as an error,
-/// because the only thing at stake is one metadata field.
+/// Handles single and double quotes and passes a plain scalar through
+/// trimmed. An unterminated quote is treated as plain text.
 fn unquote(value: &str) -> String {
     let bytes = value.as_bytes();
     if bytes.len() >= 2 && bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'' {
@@ -334,11 +261,8 @@ fn escape_code(chars: &mut std::str::Chars<'_>, width: usize) -> Option<char> {
 
 /// One string as a double-quoted YAML scalar.
 ///
-/// Control characters become escapes rather than raw bytes: a title holding
-/// a newline would otherwise end the line and turn the rest of the title
-/// into a key of its own, which is how a document title gets to decide what
-/// the block says. Every control character is in the BMP, so the four-digit
-/// `\u` form always suffices.
+/// Control characters become `\u` escapes, so a title holding a newline
+/// cannot write a key of its own.
 fn quote(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('"');
@@ -410,8 +334,6 @@ mod tests {
 
     #[test]
     fn a_title_cannot_break_out_of_the_block() {
-        // The attack this quoting exists for: a title that ends the line
-        // and writes a key of its own.
         let block = block(&json!({
             "id": "doc-1",
             "title": "evil\noutline_id: \"other\"",
@@ -474,10 +396,8 @@ mod tests {
             "---\n- one\n- two\n---\n",
             // Indented, so a nested value this module never writes.
             "---\n  key: value\n---\n",
-            // The dangerous one: prose that HAPPENS to hold a colon, so it
-            // parses as `key: value` and is fenced on both sides. Only the
-            // absence of an outline id keeps this paragraph in the
-            // document.
+            // Prose with a colon, fenced on both sides: only the missing
+            // outline id keeps it.
             "---\nNote: this is a rule, not metadata\n---\n\nMore.\n",
             // Another tool's frontmatter. Not ours to remove.
             "---\ntitle: Notes\ntags: a, b\n---\n\nbody\n",
@@ -490,8 +410,7 @@ mod tests {
 
     #[test]
     fn an_id_key_is_what_identifies_the_block_even_when_it_is_empty() {
-        // The marker is the KEY, not a usable value: a hand-blanked
-        // outline_id still says "this block came from otl".
+        // The marker is the key, not a usable value.
         let (front, body) = split("---\noutline_id: \"\"\ntitle: Notes\n---\n\nbody\n");
         assert_eq!(front.unwrap().id, None);
         assert_eq!(body, "body\n");
@@ -562,9 +481,7 @@ mod tests {
 
     #[test]
     fn the_slug_form_out_of_a_url_names_the_document_too() {
-        // Reported as a false conflict: `otl-e2e-2peEK9IF9n` is the slug
-        // every other otl command accepts, and it was refused against a
-        // block whose outline_id is the same document's UUID.
+        // `otl-e2e-2peEK9IF9n` is the slug every other otl command accepts.
         let front = FrontMatter {
             id: Some("3b9070da-cb1a-4c8f-83ab-2c6bb168ea93".to_string()),
             url_id: Some("2peEK9IF9n".to_string()),

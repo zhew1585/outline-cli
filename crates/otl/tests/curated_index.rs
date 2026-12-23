@@ -1,31 +1,11 @@
 //! Guard: the operation -> curated-command index in `otl api list`.
 //!
-//! # Why this file exists
-//!
-//! `otl api list` publishes a `curated_command` for every operation, so a
-//! caller can tell the semver-stable path from the unstable one without
-//! reading a second document. That is only worth publishing if it is true,
-//! and it is a hand-written table, so it has three ways to go wrong:
-//!
-//! 1. it names an operation this binary does not have (a spec change);
-//! 2. it names a command that does not exist (a rename);
-//! 3. a NEW curated command is added and nobody updates the table, which is
-//!    the failure that leaves the index quietly incomplete rather than
-//!    visibly wrong.
-//!
-//! The third is the one no ordinary test catches, so it gets the unusual
-//! check: every curated command's own `--help` already names the operations
-//! it drives, in the `otl api describe <operation> --json` lines of its
-//! `API contract(s):` block. Those lines are the command's own claim about
-//! what it covers, written next to the code that does the covering. This
-//! test reads them back out of the built command tree and requires each
-//! named operation to appear somewhere in the index.
-//!
-//! "Somewhere", not "mapped to this command": `otl docs search` names
-//! `collections.list` because it labels a table column from it, and the
-//! command to reach `collections.list` is still `otl collections list`.
-//! Requiring the exact pairing would force the index to lie about which
-//! command owns an operation.
+//! The index is a hand-written table. Besides checking that its commands
+//! exist, every operation a curated command's `--help` names (in the
+//! `otl api describe <operation> --json` lines of its contract block) must
+//! appear somewhere in the index, so a new command cannot leave it quietly
+//! incomplete. "Somewhere", because a command may name an operation another
+//! command owns.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -40,13 +20,9 @@ mod common;
 /// The prefix a curated command's help uses to name an operation.
 const DESCRIBE_PREFIX: &str = "otl api describe ";
 
-/// Operations a curated command's help names but which are deliberately
-/// absent from the index, with the reason.
-///
-/// `auth.config` and the rest of the OAuth discovery surface are driven by
-/// `otl auth login`, which is a browser flow rather than a front door onto
-/// an operation: telling a caller to "prefer otl auth login" for
-/// `auth.config` would be advice to start a consent screen.
+/// Operations a curated command's help names but the index leaves out.
+/// `auth.config` is driven by `otl auth login`, a browser flow rather than a
+/// front door onto the operation.
 const NOT_A_FRONT_DOOR: &[&str] = &["auth.config"];
 
 /// The index as `otl api list --json` publishes it.
@@ -75,10 +51,8 @@ fn every_indexed_command_exists_in_the_command_tree() {
     for (operation, command) in index() {
         let Some(command) = command else { continue };
         let (node, path, rest) = resolve(&root, &command);
-        // Whatever the subcommand walk did not consume has to be a flag of
-        // the command it stopped at, or a value its positional accepts -
-        // `otl fetch attachment` selects an operation with a value-enum
-        // rather than a subcommand, and the index has to be able to say so.
+        // Leftover words must be a flag or a positional value (`otl fetch
+        // attachment` selects with a value-enum).
         for word in rest {
             let usable = match word.strip_prefix("--") {
                 Some(flag) => node.get_arguments().any(|arg| arg.get_id() == flag),
@@ -144,17 +118,14 @@ fn every_operation_a_curated_command_names_is_in_the_index() {
     );
 }
 
-/// A curated command that covers an operation must be the command the index
-/// names for it - otherwise the index would point somewhere the help does
-/// not, which is worse than pointing nowhere.
+/// The command the index names for an operation must name that operation in
+/// its help.
 #[test]
 fn the_index_agrees_with_the_help_on_the_commands_it_does_name() {
     let root = Cli::command();
     for (operation, command) in index() {
         let Some(command) = command else { continue };
-        // The help block belongs to the subcommand; a trailing flag or
-        // resource word is how that subcommand selects between the several
-        // operations its one block names.
+        // The help block belongs to the subcommand, not trailing words.
         let (node, path, _) = resolve(&root, &command);
         assert!(
             operations_named_in_help(node).contains(&operation),

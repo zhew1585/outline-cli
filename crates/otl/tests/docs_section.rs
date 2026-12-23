@@ -1,24 +1,13 @@
 //! Reading and writing one section of a document, end to end.
 //!
-//! # Why these are integration tests and not more unit tests
+//! A section write spends two requests (`documents.info`, then
+//! `documents.update`), so the assertions are about the wire:
 //!
-//! The section path is the only write in this CLI that spends TWO requests:
-//! `documents.info` to get the body an anchor is derived from, then
-//! `documents.update` to send it. Everything interesting about it lives in
-//! the relationship between those two - what the second request contains,
-//! whether it happens at all, and what is pinned to what - and none of that
-//! is reachable from a unit test, which sees one function at a time.
-//!
-//! So the assertions here are deliberately about the wire:
-//!
-//! - the update body is EXACT (`body_json`), because "only the section
-//!   travels" is the whole claim and a `text` holding the full page would
-//!   satisfy any looser matcher;
-//! - `lastRevision` is a real JSON number, for the reason `publish` is
-//!   checked as a real boolean in `docs_write.rs`: the engine coerces from
-//!   `key=value`, and a quoted integer is a different request;
-//! - every refusal asserts that `documents.update` was NEVER REACHED. A
-//!   check that refuses after writing is not a check.
+//! - the update body is exact (`body_json`), so a `text` holding the full
+//!   page cannot pass;
+//! - `lastRevision` is a real JSON number, as `publish` is a real boolean in
+//!   `docs_write.rs`;
+//! - every refusal asserts that `documents.update` was never reached.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -30,10 +19,8 @@ use serde_json::{json, Value};
 use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// The stored page every test here edits.
-///
-/// Shaped to carry the cases that matter: a preamble outside any section, a
-/// nested child, and a final section that runs to the end of the document.
+/// The stored page every test here edits: a preamble, a nested child, and a
+/// final section that runs to the end of the document.
 const PAGE: &str =
     "intro\n\n## Deploy\n\nold steps\n\n### Rollback\n\nundo it\n\n## FAQ\n\nanswers\n";
 
@@ -132,10 +119,8 @@ async fn the_outline_lists_every_address_with_the_revision_to_pin() {
     assert_eq!(sections[1]["line"], json!(7));
 }
 
-/// The point of the command, measured on a page big enough for it to have
-/// one. [`PAGE`] is 68 bytes, so any outline of it is "bigger than the page"
-/// - the constant per-section overhead is the whole output at that size, and
-/// asserting a ratio there would only be measuring JSON punctuation.
+/// Measured on a big page: at [`PAGE`]'s 68 bytes the per-section overhead
+/// is the whole output.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_outline_stays_small_as_the_page_grows() {
     let server = MockServer::start().await;
@@ -167,8 +152,7 @@ async fn the_outline_stays_small_as_the_page_grows() {
         "the outline is {} bytes for a {size} byte page",
         output.len()
     );
-    // And it still reports the page's real size, so a caller can tell what
-    // it chose not to read.
+    // Still reports the page's real size.
     let outline: Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(outline["bytes"], json!(size));
 }
@@ -224,8 +208,8 @@ async fn an_unknown_address_is_refused_with_the_document_outline() {
 
 // ---------------------------------------------------------------- writing
 
-/// The central claim: replacing a section sends the section, an anchor, and
-/// the revision it was computed from - and nothing else.
+/// Replacing a section sends the section, an anchor, and the revision it
+/// was computed from, and nothing else.
 #[tokio::test(flavor = "multi_thread")]
 async fn replacing_a_section_sends_only_that_section() {
     let server = writer(json!({
@@ -233,8 +217,7 @@ async fn replacing_a_section_sends_only_that_section() {
         "text": "## FAQ\n\nnew answers\n",
         "editMode": "patch",
         "findText": "## FAQ\n\nanswers\n",
-        // A number, not "12": the engine coerces from key=value and a
-        // quoted integer would be a different request.
+        // A number, not "12".
         "lastRevision": REVISION,
     }))
     .await;
@@ -258,7 +241,7 @@ async fn replacing_a_section_sends_only_that_section() {
 }
 
 /// Without `--if-revision` the write is still pinned, to the revision this
-/// CLI just read. The caller's own staleness is what the flag adds.
+/// CLI just read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_section_write_is_pinned_even_when_the_caller_did_not_ask() {
     let server = writer(json!({
@@ -414,8 +397,8 @@ async fn an_ambiguous_address_refuses_before_writing() {
     assert!(!reached(&server, "documents.update").await);
 }
 
-/// `--mode patch` now verifies its anchor, and the refusal names the section
-/// each match sits in - which is the reason the extra read is worth it.
+/// `--mode patch` verifies its anchor, and the refusal names the section
+/// each match sits in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repeated_find_text_refuses_and_says_which_sections_it_hit() {
     let server = MockServer::start().await;
@@ -480,8 +463,7 @@ async fn an_append_stays_a_single_request() {
     );
 }
 
-/// A rejected pin is explained rather than left as a bare "request
-/// rejected", because the caller cannot otherwise tell a race from a bug.
+/// A rejected pin is explained, so the caller can tell a race from a bug.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rejected_revision_pin_is_explained() {
     let server = reader().await;
@@ -509,8 +491,7 @@ async fn a_rejected_revision_pin_is_explained() {
     .await;
 }
 
-/// Deleting the only section would empty the page, which is the outcome the
-/// blank-body guard exists to make impossible by accident.
+/// Deleting the only section would empty the page.
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_the_only_section_is_refused() {
     let server = MockServer::start().await;

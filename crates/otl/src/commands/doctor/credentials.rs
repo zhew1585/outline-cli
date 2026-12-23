@@ -1,15 +1,9 @@
 //! The credential-file check: where credentials live, whether they may be
 //! used, and what kinds are stored - never what is in them.
 //!
-//! Split from [`super::checks`], which asks what a REQUEST would do
-//! (configuration, instance, credential, reachability). This file asks what
-//! the STORE looks like, and the two questions have different answers about
-//! the same directory - which is exactly why the grading rule below is worth
-//! its own file.
-//!
-//! The report this consumes is [`crate::auth::report::credential_health`];
-//! nothing here re-derives any of it, and nothing here can reach a
-//! credential value.
+//! [`super::checks`] asks what a request would do; this asks what the store
+//! looks like. It consumes [`crate::auth::report::credential_health`] and
+//! cannot reach a credential value.
 
 use serde_json::Value;
 
@@ -21,7 +15,7 @@ use crate::exit::ExitCode;
 
 use super::report::{optional, Check, Status};
 
-/// The credential FILE: where it is, whether it may be used, and what it
+/// The credential file: where it is, whether it may be used, and what it
 /// holds - never what is in it.
 pub fn check(store: &Result<CredentialStore, StoreError>) -> Check {
     let store = match store {
@@ -45,11 +39,8 @@ fn file_check(health: &CredentialHealth) -> Check {
         .fact("credential_file", health.path.display().to_string())
         .fact("credential_file_exists", health.exists)
         .fact("permissions", health.permissions.describe())
-        // The FILE's own verdict, deliberately not the store-wide `usable`
-        // from `auth::report`: that one folds the directory in, and this
-        // check grades the directory separately below. Publishing the
-        // composite here would say "not usable" beside a `connectivity`
-        // check that went ahead and used it.
+        // The file's own verdict, not the store-wide `usable` from
+        // `auth::report`: the directory is graded separately.
         .fact("file_usable", file_is_usable(health))
         .fact("directory", health.directory.display().to_string())
         .fact("directory_problem", optional(&health.directory_problem))
@@ -68,55 +59,27 @@ fn file_check(health: &CredentialHealth) -> Check {
                 .collect::<Vec<_>>(),
         )
         .fact("plaintext_key_in_environment", health.env_api_key)
-        // WITHOUT the store-wide `usable:` line: this check grades the file
-        // and the directory separately, and in the directory-only case it is
-        // about to be used.
+        // Without the store-wide `usable:` line, for the same reason.
         .detailed(health.lines_without_verdict())
 }
 
-/// Whether the credential FILE itself may be used.
-///
-/// The directory around it is a separate question, graded separately by
-/// [`grade`].
+/// Whether the credential file itself may be used. The directory around it
+/// is graded separately by [`grade`].
 fn file_is_usable(health: &CredentialHealth) -> bool {
     health.permissions.usable() && health.file_readable
 }
 
 /// How the credential file and the directory around it are graded.
 ///
-/// The two are NOT the same verdict, and this is the one place that
-/// decides:
-///
-/// - **the file itself** unusable - permissions widened, not a regular file,
-///   a symlink (dangling or not), owned by someone else, malformed, or
-///   written by a newer version - is a PROBLEM (exit 2). No command can use
-///   it: `secret_file::read_checked` refuses it on the open descriptor, so
-///   `doctor` and every other command give the same answer (this agreement
-///   holds because [`crate::auth::file_guard::permissions`] uses
-///   `symlink_metadata`, i.e. asks the same question the `O_NOFOLLOW` open
-///   asks).
-/// - **only the directory** being writable by other users, with a sound
-///   owner-only file inside it, is a WARNING, and `credential` and
-///   `connectivity` go on to use that file.
-///
-/// Why the warning is the honest grade rather than a downgrade:
-///
-/// 1. the file is opened `O_NOFOLLOW` and then checked THROUGH the open
-///    descriptor by `require_regular_owned`, which demands the caller's own
-///    uid, so another user with write access to the directory cannot plant
-///    a file this CLI will read;
-/// 2. the file is 0600, so they cannot read the credential either;
-/// 3. the CLI does not re-permission an EXISTING directory, so refusing to
-///    work in one would contradict the code that created it.
-///
-/// What is left is deletion, or replacement with a file that then gets
-/// refused: nuisance and denial of service, not confidentiality or
-/// integrity. That is a warning.
-///
-/// It is still REPORTED, with the directory's actual mode, and a warning
-/// cannot change the exit code, which matches `doctor`'s own rule: a
-/// world-writable directory makes no other command fail, so it is not
-/// blocking.
+/// - The file itself unusable (permissions widened, not a regular file, a
+///   symlink, owned by someone else, malformed, or from a newer version) is
+///   a problem (exit 2), since `secret_file::read_checked` refuses it for
+///   every command. [`crate::auth::file_guard::permissions`] uses
+///   `symlink_metadata`, so it agrees with the `O_NOFOLLOW` open.
+/// - Only the directory writable by other users, around a sound owner-only
+///   file, is a warning, and later checks go on to use that file. The file
+///   is checked through its open descriptor for the caller's own uid, so
+///   what is left is deletion or denial of service.
 fn grade(health: &CredentialHealth) -> Status {
     if !file_is_usable(health) {
         return Status::Problem(ExitCode::Usage);
@@ -129,15 +92,12 @@ fn grade(health: &CredentialHealth) -> Status {
 
 /// The one-line verdict for the credential check.
 ///
-/// Says something the detail block does not repeat: how many profiles hold
-/// anything, plus the permission state. The detail is `auth::report`'s own
-/// rendering, which this check must not paraphrase.
+/// How many profiles hold anything, plus the permission state; the detail
+/// block is `auth::report`'s own rendering.
 fn summary_of(health: &CredentialHealth, status: &Status) -> String {
     match status {
         Status::Problem(_) => "the credential file cannot be used as it stands".to_string(),
-        // A file that does not exist yet is not "sound": that sentence
-        // would read "the file is sound (file does not exist yet)", which
-        // says two contradictory things about the same file.
+        // A file that does not exist yet is not "sound".
         Status::Warn if !health.exists => {
             "there is no credential file yet, and the directory that would hold one is \
              not private"
@@ -166,9 +126,8 @@ mod tests {
     use crate::auth::credentials::CredentialFile;
     use crate::auth::secret_file::Permissions;
 
-    /// A synthetic health report, so the grading rule can be exercised over
-    /// combinations that are awkward to arrange on a real filesystem (a
-    /// world-writable directory around a malformed file, say).
+    /// A synthetic health report, for combinations awkward to arrange on a
+    /// real filesystem.
     fn health(
         permissions: Permissions,
         file_readable: bool,
@@ -200,11 +159,8 @@ mod tests {
         }
     }
 
-    /// The grading rule in one place.
-    ///
-    /// The FILE blocks; the DIRECTORY around a sound file warns. The reasons
-    /// are on [`grade`]; this pins the outcomes so that neither half can be
-    /// "tidied" into the other.
+    /// The file blocks; the directory around a sound file warns. The reasons
+    /// are on [`grade`].
     #[test]
     fn the_file_blocks_and_a_writable_directory_only_warns() {
         let writable = Some("directory 0777 is writable by other users");
@@ -214,14 +170,13 @@ mod tests {
             grade(&health(too_open(), true, None)),
             Status::Problem(ExitCode::Usage)
         );
-        // A file that cannot be parsed: same, and this is the case `usable`
-        // alone could not distinguish from a directory problem.
+        // A file that cannot be parsed: same.
         assert_eq!(
             grade(&health(owner_only(), false, None)),
             Status::Problem(ExitCode::Usage)
         );
         // A sound file in a directory others can write: reported, not
-        // blocking. `credential` and `connectivity` go on to use it.
+        // blocking.
         assert_eq!(grade(&health(owner_only(), true, writable)), Status::Warn);
         // Both wrong: the file's verdict wins, because it is the blocking one.
         assert_eq!(
@@ -232,7 +187,7 @@ mod tests {
         assert_eq!(grade(&health(owner_only(), true, None)), Status::Ok);
     }
 
-    /// The warning has to SAY what is wrong with the directory, and it must
+    /// The warning has to say what is wrong with the directory, and it must
     /// not describe the file as unusable - the run is about to use it.
     #[test]
     fn a_directory_only_warning_names_the_directory_and_not_the_file() {
@@ -257,8 +212,7 @@ mod tests {
                 .map(|(_, value)| value.clone())
                 .unwrap_or(Value::Null)
         };
-        // The FILE's own verdict, not the composite one: publishing "not
-        // usable" here would contradict the connectivity check below it.
+        // The file's own verdict, not the composite one.
         assert_eq!(fact("file_usable"), Value::from(true));
         assert!(fact("directory_problem").is_string(), "{check:?}");
     }
@@ -292,7 +246,7 @@ mod tests {
         );
     }
 
-    /// An over-wide credential file must be a PROBLEM that names the file and
+    /// An over-wide credential file must be a problem that names the file and
     /// its mode, and it must be exit 2 (fix a bit locally), never 4.
     #[test]
     fn an_over_wide_credential_file_is_a_problem_that_names_it() {
@@ -317,14 +271,9 @@ mod tests {
         assert!(!rendered.contains("SECRET-9c7a"), "{rendered}");
     }
 
-    /// The remedy is the canonical message, not a copy of it.
-    ///
-    /// Asserted by EQUALITY against `AuthError::NoCredentials`: that error
-    /// already lists every way in, and `auth`'s own
-    /// `the_no_credentials_message_names_every_way_in` is what pins the
-    /// content. The detail of a check that is ABOUT TO USE the file must not
-    /// carry a store-wide "usable: no", and the directory fact must not
-    /// claim a refusal that only the write path performs.
+    /// The detail of a check that is about to use the file must not carry a
+    /// store-wide "usable: no", and the directory fact must not claim a
+    /// refusal that only the write path performs.
     #[test]
     fn a_directory_only_warning_never_claims_the_store_was_refused() {
         let condition = crate::auth::error::StoreError::DirectoryTooOpen {

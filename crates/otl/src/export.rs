@@ -1,15 +1,11 @@
 //! Turning document titles into safe file names.
 //!
-//! Every name written by `otl docs export` comes from a document title,
-//! which is arbitrary server-controlled text. This module is the single
-//! place that turns such text into ONE path component, and it is
-//! deliberately paranoid: the output can never contain a path separator, a
-//! `..` segment, a character Windows rejects, a Windows device name, a
-//! trailing dot or space, an invisible re-ordering character, or a name
-//! that collides with one already used in the same directory - including on
-//! a case-insensitive filesystem.
-//!
-//! Nothing here touches the filesystem, so all of it is unit-testable.
+//! Every name written by `otl docs export` comes from a server-controlled
+//! title. This module turns it into one path component that never contains
+//! a separator, a `..` segment, a character Windows rejects, a Windows
+//! device name, a trailing dot or space, or an invisible character, and
+//! never collides with a name already used in the same directory, even on a
+//! case-insensitive filesystem. Nothing here touches the filesystem.
 
 use std::collections::HashSet;
 
@@ -19,21 +15,14 @@ const REPLACEMENT: char = '-';
 const RESERVED_PREFIX: char = '_';
 /// Name used when a title sanitizes down to nothing.
 const FALLBACK_STEM: &str = "untitled";
-/// Maximum length in BYTES of one generated path component (before the
-/// `.md` extension).
-///
-/// Filesystem limits are per byte, not per character: 255 bytes is the
-/// common ceiling, and a CJK title reaches it three times faster than an
-/// ASCII one. The cap leaves room for the extension and a de-duplication
-/// suffix.
+/// Maximum length in bytes of one generated path component (before the
+/// `.md` extension). Filesystem limits are per byte, commonly 255, and the
+/// cap leaves room for the extension and a de-duplication suffix.
 const MAX_STEM_BYTES: usize = 96;
 /// Highest de-duplication suffix tried before giving up.
 const MAX_DEDUP_ATTEMPTS: u32 = 10_000;
-/// Case-folding passes applied before accepting the result as stable.
-///
-/// Two is enough for every mapping in Unicode today (`ẞ` needs two); the
-/// extra passes are headroom, and the loop stops as soon as nothing
-/// changes.
+/// Case-folding passes applied before accepting the result as stable. Two
+/// is enough for every mapping in Unicode today (`ẞ` needs two).
 const MAX_FOLD_PASSES: usize = 4;
 /// Growth factor a single folding pass may not exceed.
 const MAX_FOLD_GROWTH: usize = 4;
@@ -68,8 +57,7 @@ pub fn safe_stem(raw: &str) -> String {
         return FALLBACK_STEM.to_string();
     }
     if is_reserved(capped) {
-        // Prefixing keeps the original readable while making the name
-        // usable on Windows; re-cap in case the prefix pushed it over.
+        // Re-cap in case the prefix pushed it over.
         let prefixed = format!("{RESERVED_PREFIX}{capped}");
         return truncate_bytes(&prefixed, MAX_STEM_BYTES).to_string();
     }
@@ -79,11 +67,8 @@ pub fn safe_stem(raw: &str) -> String {
 /// Map every character that cannot appear in a file name to
 /// [`REPLACEMENT`], and drop the invisible ones entirely.
 ///
-/// A file name is a NAME, so every invisible category goes - including
-/// `Joiner`, which other surfaces keep. Two files whose names render
-/// identically while differing underneath is exactly what the
-/// de-duplication below exists to prevent, and an emoji ligature in a file
-/// name is not worth reintroducing it for.
+/// `Joiner` goes too, which other surfaces keep: two names that render
+/// identically must not differ underneath.
 fn replace_illegal(raw: &str) -> String {
     use crate::text::Hazard;
 
@@ -100,10 +85,7 @@ fn replace_illegal(raw: &str) -> String {
 /// Replace every run of two or more dots with a single [`REPLACEMENT`].
 ///
 /// A single dot is a legitimate part of a title (`v1.2 release notes`), but
-/// `..` is the parent-directory name. Even inside one component it is worth
-/// removing: nothing good comes of a file called `..-..-etc-passwd.md`, and
-/// a later normalization step elsewhere must never be able to read it as a
-/// traversal.
+/// `..` is the parent-directory name.
 fn neutralize_dot_runs(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut dots = 0_usize;
@@ -174,8 +156,7 @@ fn is_reserved(name: &str) -> bool {
 /// The names already used inside ONE directory.
 ///
 /// Uniqueness is tracked case-insensitively because macOS and Windows
-/// filesystems are: `Deploy.md` and `deploy.md` are one file there, and
-/// exporting both would silently lose a document.
+/// filesystems are.
 #[derive(Debug, Default)]
 pub struct Names {
     used: HashSet<String>,
@@ -203,9 +184,8 @@ impl Names {
                 return candidate;
             }
         }
-        // Unreachable for any realistic collection: it would need 10_000
-        // documents with the same title in one directory. Falling back to a
-        // long random-ish name is still better than returning a duplicate.
+        // Needs 10_000 same-titled documents in one directory; still never
+        // return a duplicate.
         let unique = with_suffix(&base, MAX_DEDUP_ATTEMPTS + self.used.len() as u32);
         let _ = self.insert(&unique);
         unique
@@ -214,8 +194,7 @@ impl Names {
     /// Claim an already-sanitized stem verbatim, de-duplicating if taken.
     ///
     /// Used for a document's own file inside the directory named after it,
-    /// so that `Deploy-2/` holds `Deploy-2.md` and not `Deploy.md`: the
-    /// directory and the document it belongs to carry the same name.
+    /// so that `Deploy-2/` holds `Deploy-2.md`.
     pub fn claim_exact(&mut self, stem: &str) -> String {
         if self.insert(stem) {
             return stem.to_string();
@@ -229,61 +208,26 @@ impl Names {
     }
 }
 
-/// The key two names collide under.
+/// The key two names collide under: case-folded, then NFC-normalized.
 ///
-/// Two things have to be folded away, because two filesystems in wide use
-/// fold them and would otherwise turn two documents into one file:
+/// Case is folded by an uppercase-then-lowercase round trip, repeated to a
+/// fixpoint (`ẞ` -> `ß` -> `ss`), because `to_lowercase` alone leaves `ς`
+/// distinct from `σ`. NFC merges `é` with `e` + combining acute, as macOS
+/// does; NFKC would fold far more than any filesystem.
 ///
-/// - **case**. Not `to_lowercase` alone: lowercasing is not case FOLDING,
-///   and the difference is reachable. Greek final sigma `ς` is already
-///   lowercase, so `to_lowercase` leaves it distinct from `σ` even though a
-///   case-insensitive filesystem treats the two names as one entry.
-///   Uppercasing first collapses both to `Σ`, and lowercasing that gives
-///   one key - a caseless comparison without carrying a full case-folding
-///   table. Applied to a FIXPOINT rather than once, because a single round
-///   trip is not stable for every character (see the loop below).
-/// - **normalization**, via NFC: `é` written as one codepoint (U+00E9) and
-///   as `e` + a combining acute (U+0065 U+0301) are DIFFERENT byte strings
-///   but the same directory entry on a macOS volume.
-///
-/// NFC rather than NFKC for the normalization step: NFKC folds ordinary
-/// letters together (full-width to ASCII, `№` to `No`) far beyond anything a
-/// filesystem does.
-///
-/// The two steps err in OPPOSITE directions, and that is deliberate. The
-/// uppercase-then-lowercase round trip is slightly too aggressive - it also
-/// collapses a few compatibility spellings, so `ﬁle`/`file` and
-/// `Straße`/`Strasse` share a key even though a real filesystem keeps them
-/// apart. Both error directions were weighed:
-///
-/// - folding too much costs a `-2` suffix on a name that could have kept its
-///   own spelling. Cosmetic.
-/// - folding too little means two documents claim one directory entry, and
-///   one of them is gone. That is the bug this key exists to prevent.
-///
-/// So the key leans toward over-folding. And because it is a MODEL of what
-/// filesystems do rather than a copy (macOS and NTFS each use their own
-/// table), it is not the last line of defence either: `otl docs export`
-/// checks, BEFORE each write, whether the destination is already a file it
-/// wrote earlier in the run, and reports a collision rather than
-/// overwriting one document with another.
+/// The round trip over-folds a few spellings (`ﬁle`/`file`), which costs a
+/// `-2` suffix. Under-folding would lose a document, so the key leans that
+/// way. `otl docs export` also checks each destination before writing.
 fn collision_key(name: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
 
     let mut folded = name.to_string();
-    // ONE round trip is not a fixpoint, and the gap is reachable: capital
-    // sharp S `ẞ` uppercases to itself and lowercases to `ß`, while `ß`
-    // uppercases to `SS` and lowercases to `ss`. A single pass therefore
-    // gives `ß` and `ss` - two keys for one case-folding equivalence class,
-    // which is under-folding, the direction that loses documents. Iterating
-    // to a fixpoint closes it: `ẞ` -> `ß` -> `ss`.
     for _ in 0..MAX_FOLD_PASSES {
         let next: String = folded.to_uppercase().to_lowercase();
         if next == folded {
             break;
         }
-        // Case mappings can expand (one character to three); a bound keeps
-        // a pathological input from growing the key without limit.
+        // Case mappings can expand; bound the growth.
         if next.len() > folded.len().saturating_mul(MAX_FOLD_GROWTH) + MAX_FOLD_GROWTH {
             break;
         }
@@ -309,8 +253,6 @@ mod tests {
 
     #[test]
     fn strips_path_separators_and_traversal() {
-        // The single most important property: one title can never become
-        // more than one path component, and never an escape upwards.
         for title in [
             "../../etc/passwd",
             "..\\..\\windows\\system32",
@@ -364,8 +306,7 @@ mod tests {
             let stem = safe_stem(reserved);
             assert!(!is_reserved(&stem), "{reserved:?} -> {stem:?}");
         }
-        // Reserved with an extension too: `con.md` is unusable on Windows,
-        // and the exporter appends `.md` to every stem.
+        // Reserved with an extension too.
         assert!(!is_reserved(&safe_stem("con.txt")));
         // A name that merely starts with a device name is fine.
         assert_eq!(safe_stem("console"), "console");
@@ -402,8 +343,6 @@ mod tests {
 
     #[test]
     fn truncation_does_not_leave_a_trailing_dot() {
-        // A cap that lands right after a dot would recreate the Windows
-        // trailing-dot problem.
         let title = format!("{}.tail", "a".repeat(MAX_STEM_BYTES - 1));
         let stem = safe_stem(&title);
         assert!(!stem.ends_with('.'), "{stem:?}");
@@ -438,8 +377,6 @@ mod tests {
 
     #[test]
     fn collisions_are_detected_case_insensitively() {
-        // macOS and Windows would otherwise fuse the two files and lose a
-        // document.
         let mut names = Names::new();
         assert_eq!(names.claim("Deploy"), "Deploy");
         assert_eq!(names.claim("deploy"), "deploy-2");
@@ -472,8 +409,7 @@ mod tests {
 
     #[test]
     fn collisions_are_detected_across_unicode_normalization_forms() {
-        // NFC `é` and NFD `e`+U+0301 are one directory entry on macOS. Two
-        // documents must not both claim it.
+        // NFC `é` and NFD `e`+U+0301 are one directory entry on macOS.
         let mut names = Names::new();
         assert_eq!(names.claim("Caf\u{e9}"), "Caf\u{e9}");
         assert_eq!(
@@ -492,10 +428,7 @@ mod tests {
 
     #[test]
     fn case_folding_catches_capital_sharp_s() {
-        // `ẞ` uppercases to itself and lowercases to `ß`; `ß` uppercases to
-        // `SS`. One round trip therefore stops at `ß` for the first and
-        // reaches `ss` for the second - two keys for one case-folding
-        // class, and a silent overwrite on a filesystem that folds them.
+        // One round trip stops at `ß` for `ẞ` but reaches `ss` for `ß`.
         for spelling in ["\u{1e9e}", "\u{df}", "SS", "ss", "Ss"] {
             assert_eq!(
                 collision_key(spelling),
@@ -511,8 +444,6 @@ mod tests {
 
     #[test]
     fn the_case_fold_is_a_fixpoint() {
-        // Folding an already-folded key must not change it again, or the
-        // key would depend on how many times it happened to be applied.
         for name in [
             "\u{1e9e}",
             "\u{df}",
@@ -528,8 +459,7 @@ mod tests {
 
     #[test]
     fn case_folding_catches_greek_final_sigma() {
-        // `ς` is already lowercase, so `to_lowercase` alone leaves it
-        // distinct from `σ` - and a case-insensitive filesystem does not.
+        // `ς` is already lowercase, so `to_lowercase` alone misses it.
         let mut names = Names::new();
         assert_eq!(names.claim("\u{3c3}"), "\u{3c3}"); // σ
         assert_eq!(
@@ -541,9 +471,7 @@ mod tests {
 
     #[test]
     fn case_folding_is_at_least_as_strong_as_lowercasing() {
-        // Property check over a spread of scripts: anything `to_lowercase`
-        // would fold must still fold, so the stronger key cannot regress
-        // the case the previous one handled.
+        // Anything `to_lowercase` would fold must still fold.
         for (left, right) in [
             ("Deploy", "deploy"),
             ("\u{c9}", "\u{e9}"),   // É / é
@@ -561,9 +489,7 @@ mod tests {
 
     #[test]
     fn ordinary_letters_are_not_folded_by_normalization() {
-        // NFKC would merge these; no filesystem does. Folding them would
-        // refuse names that can plainly coexist, and unlike the case fold
-        // there is no collision risk on the other side of the trade.
+        // NFKC would merge these; no filesystem does.
         let mut names = Names::new();
         assert_eq!(names.claim("\u{ff21}bc"), "\u{ff21}bc"); // full-width A
         assert_eq!(names.claim("Abc"), "Abc");
@@ -573,12 +499,7 @@ mod tests {
 
     #[test]
     fn the_case_fold_deliberately_errs_toward_over_folding() {
-        // The uppercase round trip also collapses a few compatibility
-        // spellings. That is accepted: the cost is a `-2` suffix on a name
-        // that could have kept its own spelling, whereas under-folding costs
-        // a document. Asserted so the direction is a decision, not a
-        // surprise, and so a future change to a stricter fold has to be
-        // deliberate.
+        // Over-folding costs a `-2` suffix; under-folding costs a document.
         let mut names = Names::new();
         assert_eq!(names.claim("\u{fb01}le"), "\u{fb01}le"); // ligature fi
         assert_eq!(names.claim("file"), "file-2");
@@ -586,8 +507,6 @@ mod tests {
 
     #[test]
     fn distinct_titles_still_get_distinct_names() {
-        // Guard against an over-eager fold: normalization must not collapse
-        // genuinely different names.
         let mut names = Names::new();
         for title in ["alpha", "beta", "\u{4e2d}\u{6587}", "\u{e9}", "\u{ea}"] {
             let claimed = names.claim(title);
@@ -600,8 +519,6 @@ mod tests {
 
     #[test]
     fn claim_exact_keeps_an_already_safe_stem() {
-        // A document's own file inside its own directory must carry the
-        // directory's name, suffix included.
         let mut names = Names::new();
         assert_eq!(names.claim_exact("Deploy-2"), "Deploy-2");
         assert_eq!(names.claim_exact("Deploy-2"), "Deploy-2-2");

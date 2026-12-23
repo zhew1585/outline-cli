@@ -4,37 +4,17 @@
 //! server to revoke the tokens. `--purge` additionally deletes the client
 //! registration `otl` created for itself.
 //!
-//! The two are separate because a dynamic registration is REUSABLE: a
-//! second `otl auth login` on the same instance reuses it instead of
-//! creating another application, so throwing it away on every logout would
-//! litter the server with registrations. `--purge` exists for the other
-//! case - leaving a machine for good - and is the only way to remove a
-//! dynamic client at all, since Outline's admin UI cannot.
+//! A plain logout keeps the registration because a later login reuses it;
+//! `--purge` is the only way to remove a dynamic client, since Outline's
+//! admin UI cannot.
 //!
-//! Three rules make cleanup safe rather than merely willing:
-//!
-//! 1. **Every server-side step is anchored to the credential's OWN recorded
-//!    origin, never to `OUTLINE_URL`.** A session records the token
-//!    endpoint it was issued by; a registration records its instance.
-//!    Anchoring on the environment instead would refuse to revoke A's
-//!    tokens because the shell happens to point at B - while still
-//!    deleting them locally, which turns a revocable token into one that
-//!    can never be revoked. Revoking A's tokens at A leaks nothing to B.
-//! 2. **This command needs no instance URL at all.** Everything it talks
-//!    to comes out of the credential file. `otl auth logout` therefore
-//!    works when `OUTLINE_URL` is unset, wrong, or a plaintext value -
-//!    which is exactly when a user most needs to clean up, and the only
-//!    alternative would be deleting the file by hand and orphaning the DCR
-//!    registration with it.
-//! 3. **Nothing irreversible happens by default.** If a server-side step
-//!    could still succeed on a later attempt, the local credentials are
-//!    KEPT so that attempt remains possible, and the command exits
-//!    non-zero. `--force` is how a user says "I know these cannot be
-//!    revoked; discard them anyway".
-//!
-//! Whatever could not be done is always reported, and the exit code says
-//! so: "signed out locally, tokens still live on the server" is not
-//! success.
+//! - Every server-side step is anchored to the credential's own recorded
+//!   origin, never to `OUTLINE_URL`, so logout needs no instance URL and
+//!   works when that is unset or wrong.
+//! - If a failed server-side step could still succeed later, the local
+//!   credentials are kept and the command exits non-zero. `--force`
+//!   discards them anyway.
+//! - Anything not done is reported and fails the exit code.
 
 use crate::auth::credentials::{
     ClientRegistration, CredentialFile, CredentialStore, OAuthSession, ProfileCredentials,
@@ -67,24 +47,11 @@ pub struct Report {
     /// server, so the command must not report plain success.
     pub remote_cleanup_failed: bool,
     /// Whether a failed server-side step could still succeed later.
-    ///
-    /// When it could, the local credentials are kept so that attempt stays
-    /// possible: discarding the only copy of a token that is still live on
-    /// the server turns a recoverable state into a permanent one.
     pub retry_could_succeed: bool,
     /// Whether local credentials were kept because of the above.
     pub kept_for_retry: bool,
-    /// Whether a credential written by ANOTHER process during this logout
-    /// is still stored - and therefore was never revoked.
-    ///
-    /// The revocation requests go out before the lock is taken (they are
-    /// slow, and holding the credential lock across them would block every
-    /// other `otl`), so a concurrent refresh can land a rotated session in
-    /// the file while they are in flight. `clear_if_unchanged` correctly
-    /// leaves that session alone - it is not the one this run acted on -
-    /// but leaving it alone silently would report "signed out" over a live
-    /// bearer session, which is the exact state this command exists to
-    /// remove.
+    /// Whether a credential written by another process during this logout
+    /// is still stored, and therefore was never revoked.
     pub survived_concurrent_write: bool,
     /// Problems worth telling the user about, none of which stopped the
     /// local removal.
@@ -92,8 +59,6 @@ pub struct Report {
 }
 
 /// Forget the profile's credentials, revoking what can be revoked.
-///
-/// Takes no instance URL: see rule 2 in the module docs.
 pub fn run(profile: &str, store: &CredentialStore, options: Options) -> Result<Report, AuthError> {
     let Some(entry) = store.load()?.profile(profile).cloned() else {
         return Ok(Report::default());
@@ -104,9 +69,8 @@ pub fn run(profile: &str, store: &CredentialStore, options: Options) -> Result<R
     };
     let http = endpoint::http_client()?;
 
-    // Network work happens BEFORE the lock is taken: revocation and
-    // deregistration are slow, and holding the credential lock across them
-    // would block every other otl process on this machine.
+    // Network work happens before the lock is taken, so slow requests do
+    // not block every other otl process.
     if let Some(session) = &entry.oauth {
         revoke_tokens(&http, session, entry.client.as_ref(), profile, &mut report);
     }
@@ -119,12 +83,8 @@ pub fn run(profile: &str, store: &CredentialStore, options: Options) -> Result<R
 
 /// Take the credentials off this machine, or explain why they were kept.
 ///
-/// Every removal is applied ONLY to the exact credential this run acted on.
-/// The decisions above were made from a snapshot taken before the network
-/// work; another process can finish a login while a revocation or a DELETE
-/// is in flight, and blindly clearing the fields afterwards would delete
-/// ITS session, or worse, its `registration_access_token` - stranding on
-/// the server an application that nothing can remove.
+/// Removes only the exact credentials this run acted on: another process
+/// may have written new ones while the network work was in flight.
 fn remove_locally(
     profile: &str,
     store: &CredentialStore,
@@ -152,14 +112,11 @@ fn remove_locally(
                 same_registration,
             );
         }
-        // Read back INSIDE the transaction: anything still here was written
-        // by another process while the revocations were in flight, which
-        // means this run never revoked it.
+        // Anything still here was written by another process and never
+        // revoked.
         survivors.session = profile_entry.oauth.is_some();
         survivors.api_key = profile_entry.api_key.is_some();
         if profile_entry.is_empty() {
-            // Nothing left for the binding to protect, and a stale one
-            // would only confuse the next `auth info`.
             profile_entry.origin = None;
         }
         Ok(())
@@ -171,9 +128,6 @@ fn remove_locally(
 
 /// Whether to leave the credentials in place so a failed step can be tried
 /// again, recording why if so.
-///
-/// Discarding the only copy of a token that is still live on the server
-/// makes it permanently unrevocable, so that is never the default.
 fn keep_for_retry(options: Options, report: &mut Report) -> bool {
     if !report.retry_could_succeed || options.force {
         return false;
@@ -198,11 +152,6 @@ struct Survivors {
 }
 
 /// Turn surviving credentials into warnings and a non-zero exit.
-///
-/// Never silently accepted: "signed out" printed over a live bearer session
-/// is exactly the state this command exists to remove, and a concurrent
-/// refresh landing inside the revocation window is just another route to
-/// it.
 fn report_survivors(survivors: &Survivors, report: &mut Report) {
     if survivors.session {
         report.survived(
@@ -223,20 +172,15 @@ fn report_survivors(survivors: &Survivors, report: &mut Report) {
 }
 
 impl Report {
-    /// Record a server-side step that CANNOT be completed, ever.
-    ///
-    /// The command still failed to do what was asked, so the exit code says
-    /// so - but keeping the credentials would not help, because no retry
-    /// can change the answer.
+    /// Record a server-side step that can never be completed. Fails the
+    /// exit code, but keeping the credentials would not help.
     pub(crate) fn unrevocable(&mut self, warning: String) {
         self.remote_cleanup_failed = true;
         self.warnings.push(warning);
     }
 
-    /// Record a server-side step that a later attempt could still complete.
-    ///
-    /// Keeps the local credentials by default (see `remove_locally`): they
-    /// are the only thing that makes the retry possible.
+    /// Record a server-side step that a later attempt could still complete,
+    /// which keeps the local credentials by default.
     pub(crate) fn retryable(&mut self, warning: String) {
         self.remote_cleanup_failed = true;
         self.retry_could_succeed = true;
@@ -245,21 +189,14 @@ impl Report {
 
     /// Record a credential that outlived this logout because another
     /// process wrote it while the revocations were in flight.
-    ///
-    /// Not `retryable`: by the time this is known the removal has already
-    /// happened, so there is nothing to hold back. It still has to reach
-    /// the exit code, because the profile is not signed out.
     pub(crate) fn survived(&mut self, warning: String) {
         self.remote_cleanup_failed = true;
         self.survived_concurrent_write = true;
         self.warnings.push(warning);
     }
 
-    /// Whether this profile's stored session is now revoked AND gone.
-    ///
-    /// `revoked` on its own only says what this run managed to revoke; a
-    /// session another process wrote in the meantime is still sitting
-    /// there, unrevoked, and callers must not be told otherwise.
+    /// Whether this profile's stored session is now revoked and gone,
+    /// with no session another process wrote meanwhile left behind.
     pub fn signed_out(&self) -> bool {
         self.revoked && !self.survived_concurrent_write
     }
@@ -284,26 +221,15 @@ fn clear_if_unchanged<T>(
 
 /// Whether two session records are the same stored session.
 ///
-/// Compared on the access token: a refresh rotates it, and a rotated
-/// session is still the same login, but it is also a session another
-/// process just wrote and is entitled to keep using. Erring towards
-/// "different" leaves a usable credential in place, which is the safe
-/// direction - a leftover session can be removed by running logout again,
-/// while one deleted by mistake cannot be recovered.
+/// Compared on the access token, so a session rotated by another process
+/// counts as different and is kept: a leftover can be removed by running
+/// logout again.
 fn same_session(current: &OAuthSession, acted_on: &OAuthSession) -> bool {
     current.access_token == acted_on.access_token
 }
 
 /// Whether two registration records name the same server-side application
-/// AND carry the same management credential.
-///
-/// Client id and management URI identify what the DELETE was aimed at; the
-/// management token is included because it is the thing whose loss is
-/// unrecoverable. No current code path rotates the token while keeping the
-/// id and URI, so this is defence in depth rather than a fix - but every
-/// extra field can only make the comparison more conservative, and
-/// "conservative" here means keeping a credential rather than destroying
-/// one that cannot be recreated.
+/// and carry the same management credential.
 fn same_registration(current: &ClientRegistration, acted_on: &ClientRegistration) -> bool {
     current.client_id == acted_on.client_id
         && current.registration_client_uri == acted_on.registration_client_uri
@@ -312,17 +238,10 @@ fn same_registration(current: &ClientRegistration, acted_on: &ClientRegistration
 
 /// Whether the local client registration record may be discarded.
 ///
-/// The rule that matters: **a `registration_access_token` is thrown away
-/// only once the server has confirmed the registration it manages is
-/// gone.** It is the only credential that can delete a dynamically
-/// registered client - Outline's admin UI cannot - so dropping it after a
-/// failed DELETE would leave an application nobody can ever remove. That is
-/// exactly the outcome the persistence rule exists to prevent, so a failed
-/// purge KEEPS the record and stays retryable.
-///
-/// A registration an administrator created carries no management token, and
-/// nothing on the server belongs to us, so dropping its cached client id
-/// orphans nothing.
+/// A dynamic registration's record, with its `registration_access_token`,
+/// is dropped only once the server confirmed the deletion (or under
+/// `--force`), since that token is the only way to delete the client. An
+/// administrator's registration owns nothing on the server and may go.
 fn drop_registration(options: Options, entry: &ProfileCredentials, report: &mut Report) -> bool {
     if report.registration_deleted {
         return true;
@@ -333,14 +252,10 @@ fn drop_registration(options: Options, entry: &ProfileCredentials, report: &mut 
     if !options.purge {
         return false;
     }
-    // Nothing on the server belongs to us: the local record is a cached
-    // client id, and dropping it orphans nothing.
     if !registration.dynamic {
         return true;
     }
-    // `--force` is the user accepting the orphan explicitly. Leaving them
-    // no way to finish the cleanup would be worse: they would delete the
-    // file by hand, which loses the same token with no warning at all.
+    // `--force` is the user accepting the orphan explicitly.
     if options.force {
         report.warnings.push(format!(
             "--force was given, so the record of client {} is being \
@@ -438,9 +353,8 @@ mod tests {
         );
         assert!(after.profile("default").unwrap().oauth.is_none());
 
-        // This registration has no management credentials, so the server
-        // never confirmed anything: the local record is KEPT so the orphan
-        // stays visible and `--purge` stays retryable.
+        // No management credentials, so the server never confirmed
+        // anything: the record is kept and `--purge` stays retryable.
         let report = run(
             "default",
             &store,
@@ -476,10 +390,6 @@ mod tests {
 
     #[test]
     fn purge_keeps_management_credentials_when_the_server_did_not_confirm() {
-        // The rule from `drop_registration`: a registration_access_token is
-        // the only thing that can delete a dynamic client, so it survives
-        // any purge the server did not confirm. Dropping it would leave an
-        // application nobody could ever remove.
         let mut registration = dynamic_registration();
         registration.registration_access_token = Some("rat".to_string());
         registration.registration_client_uri =
@@ -610,13 +520,12 @@ mod tests {
         );
     }
 
-    // --- finding [20]: only remove what this run acted on ---------------
+    // --- only remove what this run acted on -----------------------------
 
     #[test]
     fn a_session_written_after_the_snapshot_survives_logout() {
-        // P1 snapshots the profile, then spends time on the network. P2
-        // completes a login in the meantime. P1 must not delete P2's
-        // session just because its own snapshot had one.
+        // Another login wrote a session while this logout was on the
+        // network.
         let acted_on = session();
         let mut current = Some(OAuthSession {
             access_token: "written-by-another-login".to_string(),
@@ -636,10 +545,7 @@ mod tests {
 
     #[test]
     fn a_registration_written_after_the_snapshot_keeps_its_management_token() {
-        // The dangerous one: P1 deletes C1 on the server, P2 registers C2
-        // while P1 waits. Clearing the field afterwards would drop RAT2 -
-        // the only credential that can ever delete C2 - leaving an
-        // application on the server that nothing can remove.
+        // Another login registered a new client while this logout waited.
         let acted_on = dynamic_registration();
         let mut current = Some(ClientRegistration {
             client_id: "registered-by-another-login".to_string(),

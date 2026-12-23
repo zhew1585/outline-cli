@@ -1,10 +1,8 @@
 //! What a `Debug` rendering of a configuration type may contain.
 //!
-//! `Debug` is held to a stricter standard than `Display`: it lands in logs,
-//! panic messages and error chains, where nothing needs naming, so it carries
-//! no URL beyond an origin, no profile name, no path and no error field text
-//! at all. `Display` - which has to name the thing the user must fix - is
-//! covered in `config_diagnostics.rs`.
+//! `Debug` lands in logs, panics and error chains, so it carries no URL
+//! beyond an origin, no profile name, no path and no error field text.
+//! `Display` is covered in `config_diagnostics.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,8 +21,8 @@ fn config_file(body: &str) -> (TempDir, PathBuf) {
     (dir, path)
 }
 
-/// Overrides naming an explicit config file, so the default location (the
-/// user's real config) is never consulted.
+/// Overrides naming an explicit config file, so the user's real config is
+/// never consulted.
 fn overrides_for(path: &Path) -> Overrides {
     Overrides {
         config_path: Some(path.to_path_buf()),
@@ -82,8 +80,7 @@ fn debug_output_redacts_base_url_with_userinfo() {
 
 #[test]
 fn debug_output_redacts_base_url_with_query_secret() {
-    // Credentials can hide outside userinfo too; anything that would not
-    // pass Client::new shape checks is redacted whole.
+    // Anything that would not pass Client::new shape checks is redacted whole.
     let config = Config {
         base_url: "https://example.com/?access_token=query-secret".to_string(),
         api_key: "query-secret".to_string(),
@@ -107,8 +104,7 @@ fn debug_output_shows_clean_base_url() {
 
 #[test]
 fn debug_output_hides_base_url_path() {
-    // A path can carry secrets too (token-in-path auth schemes); Debug
-    // shows the origin only.
+    // Token-in-path auth schemes put secrets in the path.
     let config = Config {
         base_url: "https://example.com/PATH-SECRET-9c7a".to_string(),
         api_key: "PATH-SECRET-9c7a".to_string(),
@@ -143,15 +139,13 @@ fn settings_debug_redacts_the_base_url() {
     let rendered = format!("{resolved:?}");
     assert!(!rendered.contains("pw-secret"), "{rendered}");
     assert!(!rendered.contains("PATH-SECRET"), "{rendered}");
-    // The profile NAME is redacted too: a name is config-file content,
-    // and Debug is an unbounded surface. Set-ness is still visible.
+    // The profile name is config-file content too; set-ness stays visible.
     assert!(!rendered.contains("work"), "{rendered}");
     assert!(rendered.contains("***"), "{rendered}");
 }
 
 /// Every public configuration type that can hold a base URL, rendered with
-/// Debug. A URL's userinfo, path, query and fragment can all carry
-/// credentials, so none of them may appear.
+/// Debug, shows no userinfo, path, query or fragment.
 #[test]
 fn no_configuration_type_leaks_a_url_through_debug() {
     const SECRET_URL: &str = "https://alice:pw-secret@example.com/PATH-SECRET?q=QUERY-SECRET";
@@ -196,7 +190,6 @@ fn no_configuration_type_leaks_a_url_through_debug() {
                 "type #{index} leaked {secret}: {text}"
             );
         }
-        // The origin is the one URL-derived form that is safe to show.
         assert!(
             !text.contains("://") || text.contains("https://example.com"),
             "type #{index} shows an unexpected URL form: {text}"
@@ -265,8 +258,6 @@ fn no_configuration_type_leaks_a_config_path_through_debug() {
 
 #[test]
 fn config_error_debug_never_exposes_raw_names_or_paths() {
-    // The derived Debug printed `name`, `available` and `path` verbatim,
-    // bypassing sanitize_name/sanitize_path. Debug now forwards to Display.
     const SECRET_NAME: &str = "KEY-SECRET-NAME";
     let hostile = "esc\u{1b}[31m-newline\nerror: forged";
     for error in [
@@ -288,8 +279,7 @@ fn config_error_debug_never_exposes_raw_names_or_paths() {
         },
     ] {
         let rendered = format!("{error:?}");
-        // The secret must not surface: it was in `available`, and
-        // forwarding Debug to Display would print it.
+        // Display would list `available`, which holds the secret.
         assert!(
             !rendered.contains(SECRET_NAME),
             "Debug leaked a profile name: {rendered}"

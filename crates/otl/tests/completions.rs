@@ -65,8 +65,6 @@ const SHELLS_WITH_OPERATIONS: [&str; 3] = ["bash", "zsh", "fish"];
 
 #[test]
 fn scripts_complete_api_operation_names_from_the_ir() {
-    // The candidates come from the compiled IR table, so they can never
-    // drift from what the binary can actually call.
     for shell in SHELLS_WITH_OPERATIONS {
         let script = script_for(shell);
         for op in ["documents.info", "collections.list", "auth.info"] {
@@ -95,14 +93,8 @@ fn operation_candidates_cover_the_whole_ir_table() {
             missing.is_empty(),
             "{shell}: operations not completable: {missing:?}"
         );
-        // `list` and `describe` are reserved names, not spec operations,
-        // and must complete too: they are the two things a caller types in
-        // that position before it knows any operation name.
-        //
-        // Asserted on the CANDIDATE form, never on the bare word: both
-        // words also occur in the help prose the generator embeds, so
-        // `script.contains("describe")` would pass with no candidate
-        // emitted at all.
+        // The reserved words `list` and `describe` complete too. Asserted on
+        // the candidate form, since both words also occur in embedded help.
         let candidate = match shell {
             // bash and zsh emit the candidates as one space-separated list,
             // reserved words first.
@@ -119,9 +111,8 @@ fn operation_candidates_cover_the_whole_ir_table() {
 
 #[test]
 fn the_fish_script_keeps_using_the_generators_condition_helper() {
-    // The appended operation rules reuse the helper clap_complete defines.
-    // If an upgrade renames it, nothing is appended - and this fails, which
-    // is the point.
+    // The appended operation rules reuse the helper clap_complete defines,
+    // so an upgrade that renames it fails here.
     let script = script_for("fish");
     assert!(
         script.contains("__fish_otl_using_subcommand api"),
@@ -153,9 +144,7 @@ fn generation_never_needs_configuration() {
 
 #[test]
 fn help_does_not_list_every_operation_as_a_possible_value() {
-    // The IR candidates exist for the completion script only; `otl api
-    // --help` must stay readable, and the real parser must keep accepting
-    // any name so that an unknown one gets otl's own error message.
+    // The IR candidates are for the completion script only.
     let output = otl().args(["api", "--help"]).output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -263,8 +252,7 @@ fn the_operation_name_filter_rejects_shell_metacharacters() {
 
 #[test]
 fn every_compiled_operation_name_is_script_safe() {
-    // The build script refuses to compile an unsafe name, so this asserts
-    // the guarantee holds for what actually shipped.
+    // The build script refuses unsafe names; this checks what shipped.
     let unsafe_names: Vec<&str> = otl::ops::OPS
         .iter()
         .map(|op| op.name.as_ref())
@@ -275,9 +263,8 @@ fn every_compiled_operation_name_is_script_safe() {
 
 #[test]
 fn no_generated_script_carries_control_or_null_bytes() {
-    // The generators' own code legitimately uses `$(...)` (bash's compgen
-    // calls), so the guarantee is about what CANDIDATE text can add: nothing
-    // outside the allow-list, and never a control byte.
+    // The generators' own code uses `$(...)`, so only control bytes are
+    // checked here.
     for shell in SHELLS {
         let script = script_for(shell);
         assert!(
@@ -293,14 +280,10 @@ fn no_generated_script_carries_control_or_null_bytes() {
 
 #[test]
 fn candidate_tokens_in_a_script_are_all_allow_listed() {
-    // Every operation-shaped token the script offers as a candidate must be
-    // one the filter accepts. Checked on fish, whose appended rules put each
-    // candidate in a `-a "<name>"` argument that can be extracted exactly.
+    // Checked on fish, whose appended rules put each candidate in an
+    // extractable `-a "<name>"` argument.
     let script = script_for("fish");
-    // Clap also emits ordinary enum values for curated commands (for
-    // example `fetch document`); those are not operation-shaped tokens and
-    // intentionally use a different grammar. Restrict this assertion to the
-    // IR-driven section appended by our generator.
+    // Only the IR section: clap's own enum values use a different grammar.
     let operation_section = script
         .split("# Operation candidates from the compiled IR table")
         .nth(1)
@@ -321,9 +304,7 @@ fn candidate_tokens_in_a_script_are_all_allow_listed() {
 
 #[test]
 fn candidate_descriptions_carry_no_control_characters() {
-    // Summaries come from the vendored spec and end up inside fish's
-    // single-quoted description; an ESC there would reach the terminal when
-    // the candidate is displayed.
+    // Spec summaries become fish descriptions, shown in the terminal.
     let script = script_for("fish");
     assert!(
         script.chars().all(|c| c == '\n' || !c.is_control()),
@@ -346,8 +327,7 @@ fn each_script_states_its_own_coverage() {
         (Shell::Elvish, "elvish"),
     ] {
         let script = script_for(name);
-        // Located, not assumed to be first: zsh's `#compdef` tag owns line 1,
-        // so the notice sits just below it there.
+        // zsh's `#compdef` tag owns line 1, so the notice is searched for.
         let start = script
             .lines()
             .position(|line| line.starts_with("# otl completion script for"))
@@ -400,15 +380,11 @@ fn a_shell_that_claims_operation_names_actually_carries_them() {
 
 #[test]
 fn the_public_module_documentation_matches_the_delivered_coverage() {
-    // The last gap was a MIXED sentence - "powershell does not complete
-    // operation names, but elvish does" - which classifies as a denial as
-    // a whole, so the affirmative second clause was never examined.
+    // Two granularities:
     //
-    // Two granularities, because the two questions need different ones:
-    //
-    //   1. some SENTENCE positively claims completion and names every covered
+    //   1. some sentence positively claims completion and names every covered
     //      shell (a comma list has to survive intact for this);
-    //   2. no CLAUSE affirms completion for an uncovered shell, and no clause
+    //   2. no clause affirms completion for an uncovered shell, and no clause
     //      denies it for a covered one.
     let doc = module_doc();
     assert!(!doc.is_empty(), "no module documentation found");
@@ -447,8 +423,7 @@ fn the_public_module_documentation_matches_the_delivered_coverage() {
 
 #[test]
 fn the_coverage_check_catches_drift_in_every_direction() {
-    // Guards the guard, with the sample each review supplied. Every one is
-    // run through the same classification the check above uses.
+    // Guards the guard, using the same classification as the check above.
     let over_claim = "powershell and elvish operation names complete";
     let denial = "bash, zsh, fish do not complete operation names";
     let mixed = "powershell does not complete operation names, but elvish does";
@@ -465,8 +440,8 @@ fn the_coverage_check_catches_drift_in_every_direction() {
         .into_iter()
         .any(|c| is_denial(c) && shell_names(true).iter().any(|s| c.contains(s))));
 
-    // Mixed sentence: the SECOND clause affirms for an uncovered shell,
-    // even though the sentence as a whole reads as a denial.
+    // Mixed sentence: the second clause affirms for an uncovered shell,
+    // though the sentence as a whole reads as a denial.
     assert!(
         is_denial(mixed),
         "the mixed sample must still look like a denial as a whole"
@@ -478,8 +453,7 @@ fn the_coverage_check_catches_drift_in_every_direction() {
         "the mixed sample's affirmative clause is not detected"
     );
 
-    // Every other way of joining the two halves. ` - ` matters most,
-    // being this module's own house style for joining clauses.
+    // Every other way of joining the two halves, including the house ` - `.
     for joiner in [
         " and ",
         ": ",
@@ -517,11 +491,8 @@ fn the_coverage_check_catches_drift_in_every_direction() {
     }
 }
 
-/// Split documentation into clauses, not just sentences.
-///
-/// A sentence can carry an affirmation and a denial at once ("X does not
-/// complete them, but Y does"), so anything classified as a whole sentence
-/// hides half of what it says.
+/// Split documentation into clauses, since one sentence can carry both an
+/// affirmation and a denial ("X does not complete them, but Y does").
 fn clauses(doc: &str) -> Vec<&str> {
     const CONJUNCTIONS: &[&str] = &[
         " but ",
@@ -552,11 +523,8 @@ fn mentions_operation_completion(text: &str) -> bool {
     lower.contains("operation") && (lower.contains("complete") || lower.contains("candidate"))
 }
 
-/// Whether a clause AFFIRMS completion.
-///
-/// Includes clauses whose verb is elided ("but elvish does", "elvish too"),
-/// which is how the mixed sentence smuggled its claim past a check that only
-/// looked for the word "complete".
+/// Whether a clause affirms completion, including clauses whose verb is
+/// elided ("but elvish does", "elvish too").
 fn affirms_completion(text: &str) -> bool {
     if is_denial(text) {
         return false;
@@ -572,11 +540,10 @@ fn affirms_completion(text: &str) -> bool {
         || lower.contains(" also")
 }
 
-/// Whether a clause DENIES completion.
+/// Whether a clause denies completion.
 ///
-/// Deliberately not keyed on "only": "complete in bash, zsh, fish only" is a
-/// POSITIVE claim about those three (and silence about the rest), which is
-/// exactly the sentence the documentation is supposed to contain.
+/// Not keyed on "only": "complete in bash, zsh, fish only" is a positive
+/// claim about those three.
 fn is_denial(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
@@ -587,9 +554,7 @@ fn is_denial(text: &str) -> bool {
         "does not",
         "cannot",
         "no candidates",
-        // Denials that never say "not" at all - the second direction the
-        // review found, where a false denial about a supported shell was
-        // being read as an affirmation.
+        // Denials that never say "not".
         "never",
         "lacks",
         "unavailable",
@@ -632,9 +597,7 @@ fn shell_names(with_operations: bool) -> Vec<&'static str> {
 
 #[test]
 fn candidate_descriptions_carry_no_bidi_or_invisible_characters() {
-    // Descriptions filtered `is_control()` only, so a summary carrying
-    // U+202E would reorder the fish completion menu for the same reason an
-    // ESC byte would recolour it.
+    // A summary carrying U+202E would reorder the fish completion menu.
     let script = script_for("fish");
     for ch in [
         '\u{202e}', '\u{202a}', '\u{2066}', '\u{2069}', '\u{200f}', '\u{200e}', '\u{61c}',

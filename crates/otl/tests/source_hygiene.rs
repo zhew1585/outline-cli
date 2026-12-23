@@ -1,47 +1,17 @@
 //! Architectural constraints that no functional test can catch.
 //!
-//! These are hard rules here, not style preferences: files under 800 lines,
-//! functions under 50, nesting under 4. A module that
-//! outgrows any of them keeps compiling and keeps passing its own tests, so
-//! nothing notices until a reviewer counts by hand - which is how the file
-//! limit was first breached, and then how the function limit was breached
-//! by the very commit that added a guard for files only.
-//!
-//! The lesson from that is the reason these rules have machines behind them:
-//! a rule without one is a rule that gets broken during the next refactor,
-//! including by whoever just fixed it.
-//!
-//! This file owns FUNCTION LENGTH and NESTING. File length is `limits.rs`,
-//! which arrived from another track with the same check and a ledger of
-//! exemptions; the check was removed from here rather than duplicated,
-//! because two guards for one rule means two exemption policies.
+//! This file owns function length and nesting. File length is `limits.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 
 /// Hard limits: functions under 50 lines, nesting under 4 levels.
-///
-/// The file-length limit from the same rule is NOT here: `limits.rs`
-/// enforces it, and one rule with two guards is worse than one with one.
-/// Two of them means two exemption policies - `limits.rs` keeps a shrinking
-/// ledger of files that arrived over the limit from another branch, this file
-/// had none - so a file could be simultaneously excused and forbidden, which
-/// is how the rule stops being a rule.
 const MAX_FUNCTION_LINES: usize = 50;
 const MAX_NESTING_DEPTH: usize = 4;
 
-/// Function length and nesting are enforced on PRODUCTION code.
-///
-/// Test bodies are exempt, and the reason is not convenience: the rule
-/// exists to bound how much has to be held in the head while CHANGING a
-/// function. A test is a linear script - arrange, act, assert - with no
-/// branching to follow, and breaking one into helpers usually costs the
-/// reader the narrative that made it reviewable. File size still applies to
-/// tests, because navigating a 1500-line file is hard whatever is in it.
-///
-/// This narrowing is deliberate and stated here rather than left implicit;
-/// if it is the wrong call, it is one line to widen.
+/// Function length and nesting are enforced on production code. Test bodies
+/// are exempt: a linear arrange-act-assert script reads worse split up.
 #[test]
 fn no_production_function_exceeds_the_length_or_nesting_limit() {
     let mut too_long = Vec::new();
@@ -81,8 +51,7 @@ fn is_production(file: &Path) -> bool {
 
 /// The part of a source file before its `#[cfg(test)]` module.
 ///
-/// Unit tests live inside `src/` files here, and they are tests: the
-/// function rules stop where they begin.
+/// Unit tests live inside `src/` files, and the function rules stop there.
 fn production_part(source: &str) -> String {
     match source.find("#[cfg(test)]") {
         Some(cut) => source[..cut].to_string(),
@@ -100,29 +69,11 @@ struct Function {
 
 /// Find every function in a source file, with its length and nesting depth.
 ///
-/// A brace counter, not a parser: enough for a guard, and it keeps a `syn`
-/// dependency out of the test tree. Strings, chars and comments are blanked
-/// first so braces inside them cannot throw the count off, which matters on
-/// these heavily-commented sources.
+/// A brace counter, not a parser. Strings, chars and comments are blanked
+/// first so their braces do not count. Functions are tracked at any depth,
+/// so `impl` methods are measured too.
 ///
-/// Functions are tracked at ANY depth, so methods inside `impl` blocks and
-/// trait default bodies are measured too - they are most of the code here,
-/// and the first version of this scanner only saw free functions and
-/// reported a reassuring nothing.
-///
-/// **Known blind spots**, recorded because a guard that fails silently is
-/// worse than no guard:
-///
-/// - **Closures.** A 60-line `|x| { ... }` is not matched, because it has
-///   no `fn` to key off. There are none in `crates/*/src` today.
-/// - **Macro-generated functions.** A body produced by `macro_rules!` is
-///   never seen, since this reads source text rather than expanded output.
-///   There is no `macro_rules!` under `crates/*/src` today either.
-///
-/// Both would need the scanner taught about them - or a real parser - if
-/// either construct arrives. Neither is a current violation; both are ways
-/// this guard could go quiet without anyone noticing, which is exactly the
-/// failure mode it was added to prevent.
+/// Blind spots: closures (no `fn` to key off) and `macro_rules!` output.
 fn functions_in(source: &str) -> Vec<Function> {
     let mut found = Vec::new();
     let mut open: Option<(Function, usize)> = None;
@@ -148,7 +99,7 @@ fn functions_in(source: &str) -> Vec<Function> {
             continue;
         };
         function.lines += 1;
-        // Depth INSIDE the body: the function's own brace is level 0.
+        // Depth inside the body: the function's own brace is level 0.
         function.depth = function.depth.max(depth.saturating_sub(*base + 1));
         // A signature-only line has not opened the body yet.
         let body_started = before > *base || depth > *base;
@@ -225,10 +176,6 @@ fn show(file: &Path) -> String {
 }
 
 /// Collect `crates/*/src/**/*.rs` and `crates/*/tests/**/*.rs`.
-///
-/// Tests are included deliberately: the rules grant them no exemption, and
-/// a 1500-line test file is exactly as hard to navigate as a 1500-line
-/// module.
 fn source_files() -> Vec<PathBuf> {
     let mut files = Vec::new();
     let crates_dir = workspace_root().join("crates");

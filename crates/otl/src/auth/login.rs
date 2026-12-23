@@ -1,16 +1,12 @@
 //! The `otl auth login` flow: discovery, client acquisition, browser
 //! consent, code exchange, storage.
 //!
-//! Ordering is load-bearing in two places:
+//! Ordering matters in two places:
 //!
-//! - the callback port is BOUND BEFORE a client is registered, because a
-//!   dynamically registered client is pinned to one exact redirect URI and
-//!   registering a port that then turns out to be taken would produce a
-//!   client that can never complete a login;
-//! - a new registration is PERSISTED BEFORE the browser step, because its
-//!   `registration_access_token` is the only way to delete it again and a
-//!   login abandoned at the consent screen must not leave an
-//!   undeletable client behind on the server.
+//! - the callback port is bound before a client is registered, because a
+//!   dynamic client is pinned to one exact redirect URI;
+//! - a new registration is persisted before the browser step, because its
+//!   `registration_access_token` is the only way to delete it again.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,8 +26,7 @@ use crate::browser;
 use crate::stdio;
 
 /// Maximum characters kept from a server-supplied client id when it is
-/// printed. Long enough for any real identifier, short enough that a
-/// hostile one cannot flood the terminal.
+/// printed.
 const MAX_CLIENT_ID_CHARS: usize = 80;
 
 /// What `otl auth login` was asked to do.
@@ -112,9 +107,8 @@ pub fn run(
     store: &CredentialStore,
     options: &Options,
 ) -> Result<Outcome, AuthError> {
-    // Before ANY network work: if this profile already belongs to another
-    // instance there is nothing to discover here, and asking would tell a
-    // server we are not going to use that this user exists.
+    // Before any network work, so a server we will not use never hears from
+    // us.
     let existing = store.load()?;
     crate::auth::ensure_bindable(existing.profile(profile), profile, origin)?;
 
@@ -125,9 +119,7 @@ pub fn run(
 
     let acquired = acquire_client(&http, &metadata, origin, &existing, profile, options)?;
     if acquired.source == ClientSource::Registered {
-        // Persist before the browser step: see the module docs. Under the
-        // credential lock and against a freshly read file, so a concurrent
-        // refresh cannot be clobbered by a stale snapshot.
+        // Persist before the browser step: see the module docs.
         persist_registration(store, profile, origin, &acquired, &http)?;
     }
 
@@ -159,14 +151,10 @@ fn persist_session(
     let registration = acquired.registration.clone();
     store.update(|file: &mut CredentialFile| -> Result<(), AuthError> {
         crate::auth::ensure_bindable(file.profile(profile), profile, origin)?;
-        // The client on disk must still be the one these tokens were issued
-        // for. A concurrent login that finished first owns the profile now,
-        // and overwriting its registration would drop the only credential
-        // that can ever delete the application it created.
+        // A concurrent login that finished first owns the profile now.
         claim_client(file.profile(profile), &registration, profile)?;
         let entry = file.profile_mut(profile);
-        // The binding is what stops these tokens being sent to another
-        // instance later; it is written together with them, never after.
+        // The binding is written together with the tokens, never after.
         entry.origin = Some(origin.to_string());
         entry.client = Some(registration.clone());
         entry.oauth = Some(session);
@@ -174,11 +162,9 @@ fn persist_session(
     })
 }
 
-/// Refuse to continue without PKCE `S256`.
-///
-/// `plain` would put the verifier in the authorization request, which
-/// travels through the browser - and this is a public client, so PKCE is
-/// the only thing binding the code to this process.
+/// Refuse to continue without PKCE `S256`. `plain` would put the verifier
+/// in the browser, and for a public client PKCE is the only thing binding
+/// the code to this process.
 fn require_s256(metadata: &Metadata, base_url: &str) -> Result<(), AuthError> {
     if metadata.supports_s256 {
         return Ok(());
@@ -218,14 +204,8 @@ fn warn_about_unsupported_scopes(metadata: &Metadata, scope: &str) {
     ));
 }
 
-/// Record a brand-new dynamic registration, undoing it if that fails.
-///
-/// A registration that exists on the server but not on disk is the worst
-/// outcome available: its `registration_access_token` is the only thing
-/// that can ever delete it, and losing that leaves an application no one
-/// can remove. So a failed save triggers a compensating RFC 7592 delete,
-/// and if THAT fails too the orphan is reported loudly with the client id
-/// an administrator needs to find it.
+/// Record a brand-new dynamic registration, undoing it on the server
+/// (RFC 7592 delete) if the save fails.
 fn persist_registration(
     store: &CredentialStore,
     profile: &str,
@@ -236,11 +216,8 @@ fn persist_registration(
     let registration = acquired.registration.clone();
     let saved = store.update(|file: &mut CredentialFile| -> Result<(), AuthError> {
         crate::auth::ensure_bindable(file.profile(profile), profile, origin)?;
-        // A concurrent login registered its own client while this one was
-        // talking to the server. Both registrations now exist there, but
-        // only one management token fits on disk - so the loser gives up
-        // and deletes its own, rather than overwriting the winner's and
-        // stranding an application nobody can remove.
+        // If a concurrent login stored its client first, this one gives up
+        // and deletes its own rather than overwrite the winner's.
         claim_client(file.profile(profile), &registration, profile)?;
         let entry = file.profile_mut(profile);
         entry.origin = Some(origin.to_string());
@@ -255,8 +232,7 @@ fn persist_registration(
 
 /// Whether the client recorded on disk is still the one this login owns.
 ///
-/// Absent is fine (we are about to write it). A DIFFERENT one means another
-/// login won the race for this profile.
+/// Absent is fine. A different one means another login won the race.
 fn claim_client(
     entry: Option<&crate::auth::credentials::ProfileCredentials>,
     ours: &ClientRegistration,
@@ -276,10 +252,8 @@ fn claim_client(
 
 /// Give up on a login, removing anything it created on the server first.
 ///
-/// Only a registration THIS login created is removed: a reused or
-/// administrator-supplied client belongs to someone else. Exactly one
-/// deletion is attempted, and whatever became of it is folded into the
-/// reported error - so a server-side leftover is never silent.
+/// Only a registration this login created is removed, with one attempt
+/// whose outcome is folded into the reported error.
 fn abandon(http: &HttpClient, acquired: &Acquired, cause: AuthError) -> AuthError {
     if acquired.source != ClientSource::Registered {
         return cause;
@@ -294,16 +268,14 @@ fn abandon(http: &HttpClient, acquired: &Acquired, cause: AuthError) -> AuthErro
         ),
         Err(error) => format!("client {client_id} could not be removed: {error}"),
     };
-    // A concurrent login is a normal race, not a fault: report it as such.
+    // A concurrent login is a normal race, not a fault.
     if let AuthError::OAuth(OAuthError::ConcurrentLogin { profile, .. }) = cause {
         return AuthError::OAuth(OAuthError::ConcurrentLogin {
             profile,
             cleanup: format!(" ({cleanup})"),
         });
     }
-    // Anything else: if the registration really is gone, the original
-    // failure is the useful message. If it is not, an application is
-    // stranded on the server and that outranks everything else.
+    // A stranded application outranks the original failure.
     if matches!(removed, Ok(true)) {
         return cause;
     }
@@ -319,13 +291,8 @@ fn abandon(http: &HttpClient, acquired: &Acquired, cause: AuthError) -> AuthErro
     })
 }
 
-/// Make a server-supplied client id safe to print.
-///
-/// A client id is not a secret - it travels through the browser in the
-/// authorization URL, and an administrator needs it to find a stranded
-/// application - but it IS server-controlled text arriving on a terminal.
-/// Without this, a hostile registration endpoint could return a client id
-/// containing newlines or escape sequences and forge diagnostic lines.
+/// Make a server-supplied client id safe to print. It is not a secret, but
+/// it is server-controlled text that could carry escape sequences.
 pub fn display_client_id(client_id: &str) -> String {
     engine::sanitize::clean_server_text(client_id, "", false, MAX_CLIENT_ID_CHARS)
 }
@@ -406,9 +373,7 @@ fn build_session(
 }
 
 /// Ask the instance who just signed in, and record it for `auth info`.
-///
-/// Best effort: the tokens are already stored and valid, so a failure here
-/// is a notice, not a failed login.
+/// Best effort: a failure is a notice, not a failed login.
 fn capture_identity(
     base_url: &str,
     profile: &str,
@@ -443,10 +408,8 @@ fn query_identity(
     store: &CredentialStore,
 ) -> Result<Identity, AuthError> {
     let file = store.load()?;
-    // The SESSION this login just wrote, specifically. Not "whatever
-    // credential this profile resolves to": a stored API key or an
-    // environment key would answer as a different principal, and this call
-    // exists to label the session with the account it belongs to.
+    // The session this login just wrote, not whatever the profile resolves
+    // to: an API key would answer as a different principal.
     let provider = CredentialProvider::for_session(store.clone(), profile, &file, origin)?
         .ok_or_else(|| AuthError::NoCredentials {
             profile: profile.to_string(),
@@ -463,12 +426,8 @@ fn record_identity(
     access_token: &str,
 ) -> Result<(), AuthError> {
     store.update(|file: &mut CredentialFile| -> Result<(), AuthError> {
-        // Only label the session THIS login wrote. A full `auth.info` round
-        // trip separates the session write from this one, and a concurrent
-        // login can land in between - labelling its session with our
-        // identity would make `otl auth info` confidently report the wrong
-        // account for the token actually in use. Same rule as
-        // `claim_client` here and `clear_if_unchanged` in logout.
+        // Only label the session this login wrote: a concurrent login may
+        // have replaced it during the `auth.info` round trip.
         match file.profile_mut(profile).oauth.as_mut() {
             Some(session) if session.access_token == access_token => {
                 session.account = identity.account();
@@ -486,10 +445,6 @@ mod tests {
 
     #[test]
     fn identity_labels_only_land_on_the_session_this_login_wrote() {
-        // `record_identity` runs after a full `auth.info` round trip, so
-        // a concurrent login can replace the session in between;
-        // labelling whatever is on disk would make `otl auth info` report
-        // the wrong account for the token actually in use.
         let dir = tempfile::tempdir().unwrap();
         let store = CredentialStore::at(dir.path().to_path_buf());
         let mut file = CredentialFile::default();

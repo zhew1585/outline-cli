@@ -1,15 +1,8 @@
-//! The credential file: the one and only place a credential is stored.
+//! The credential file: the only place a credential is stored, including
+//! the DCR `registration_access_token`.
 //!
-//! Everything else - config, caches, logs, error messages, `doctor`
-//! reports - is credential-free by rule. That includes the DCR
-//! `registration_access_token`, which is a bearer credential like any
-//! other and therefore lives here rather than in a separate registration
-//! cache.
-//!
-//! Every secret-bearing type in this module has a HAND-WRITTEN `Debug` that
-//! prints `***`. Do not replace one with `#[derive(Debug)]`: these values
-//! end up inside error contexts and `{:?}` formatting during development,
-//! and a derived Debug would print them.
+//! Every secret-bearing type here has a hand-written `Debug` that prints
+//! `***`. Do not replace one with `#[derive(Debug)]`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -62,9 +55,6 @@ impl CredentialFile {
     }
 
     /// Drop profile entries that no longer hold anything.
-    ///
-    /// Keeps `logout` from leaving `[profiles.work]` headers behind, which
-    /// would suggest credentials that are not there.
     pub fn prune(&mut self) {
         self.profiles.retain(|_, profile| !profile.is_empty());
     }
@@ -75,24 +65,14 @@ impl CredentialFile {
     }
 }
 
-/// Everything stored for one profile.
-///
-/// All three kinds may coexist: an API key for scripts, an OAuth session
-/// for interactive use, and the client registration the OAuth session was
-/// obtained with.
+/// Everything stored for one profile. All three kinds may coexist.
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct ProfileCredentials {
-    /// Origin (`scheme://host[:port]`) these credentials were issued by.
+    /// Origin (`scheme://host[:port]`) these credentials were issued by,
+    /// checked on every use so re-pointing `OUTLINE_URL` cannot forward them.
     ///
-    /// A credential is only meaningful to the instance that issued it, and
-    /// sending it anywhere else hands a bearer token to a server that was
-    /// never supposed to have it. The binding is recorded here and checked
-    /// on every use, so re-pointing `OUTLINE_URL` at another host cannot
-    /// silently forward this profile's credentials to it.
-    ///
-    /// `None` means "written before the binding existed, or by hand": that
-    /// is treated as unusable rather than as universally valid, so the
-    /// failure mode of a missing binding is a refusal, not a leak.
+    /// `None` (old or hand-written file) is treated as unusable, not as
+    /// valid everywhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// A personal API key, as stored by `otl auth set-key`.
@@ -118,10 +98,8 @@ impl fmt::Debug for ProfileCredentials {
 }
 
 impl ProfileCredentials {
-    /// Whether nothing at all is stored for this profile.
-    ///
-    /// The origin binding alone is not a credential: a profile that holds
-    /// only a leftover binding is empty and gets pruned.
+    /// Whether nothing at all is stored for this profile. The origin
+    /// binding alone does not count.
     pub fn is_empty(&self) -> bool {
         self.api_key.is_none() && self.oauth.is_none() && self.client.is_none()
     }
@@ -133,14 +111,9 @@ impl ProfileCredentials {
         self.origin.as_deref() == Some(origin)
     }
 
-    /// Whether this profile holds anything that could AUTHENTICATE a
-    /// request.
-    ///
-    /// A client registration is not such a thing: it names the OAuth client
-    /// the login flow speaks as, and cannot be sent to an API. That
-    /// distinction matters because a leftover registration must not make a
-    /// profile look "bound" to an instance for the purposes of refusing an
-    /// environment API key meant for a different one.
+    /// Whether this profile holds anything that could authenticate a
+    /// request. A client registration does not, so a leftover one does not
+    /// make the profile look bound to an instance.
     pub fn has_authenticator(&self) -> bool {
         self.api_key.is_some() || self.oauth.is_some()
     }
@@ -148,10 +121,8 @@ impl ProfileCredentials {
     /// The origin an OAuth session provably belongs to.
     ///
     /// Derived from the token endpoint captured at login, which discovery
-    /// had already proved same-origin with the instance. That makes the
-    /// session SELF-DESCRIBING: even if the profile-level binding were
-    /// rewritten by a later write, the session still names the server that
-    /// issued it, so the check cannot be defeated by editing one field.
+    /// proved same-origin, so rewriting the profile-level `origin` alone
+    /// cannot rebind the session.
     pub fn session_origin(&self) -> Option<String> {
         let session = self.oauth.as_ref()?;
         Some(
@@ -175,9 +146,6 @@ pub struct OAuthSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
     /// Unix seconds at which the access token expires.
-    ///
-    /// Stored absolute rather than as the `expires_in` the server sent, so
-    /// reading it back needs no memory of when the response arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
     /// Scope the tokens were granted with, as returned by the server.
@@ -223,11 +191,8 @@ pub struct ClientRegistration {
     /// registers as a public client, so this is normally absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
-    /// RFC 7592 credential for managing this registration.
-    ///
-    /// MUST be persisted: a dynamically registered client cannot be
-    /// removed from the Outline admin UI, so losing this token leaves an
-    /// orphan client on the server forever.
+    /// RFC 7592 credential for managing this registration. Outline's admin
+    /// UI cannot remove a dynamic client, so losing it orphans the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_access_token: Option<String>,
     /// RFC 7592 management URI for this registration.
@@ -304,11 +269,8 @@ impl CredentialStore {
         secret_file::permissions(&self.path)
     }
 
-    /// Read the credential file.
-    ///
-    /// An absent file yields an empty set: a fresh installation is not an
-    /// error. Over-wide permissions are, and so is a version this build
-    /// does not understand.
+    /// Read the credential file. An absent file yields an empty set;
+    /// over-wide permissions and a newer format version are errors.
     pub fn load(&self) -> Result<CredentialFile, StoreError> {
         let Some(text) = secret_file::read_checked(&self.path)? else {
             return Ok(CredentialFile {
@@ -331,10 +293,8 @@ impl CredentialStore {
         Ok(parsed)
     }
 
-    /// Write the credential file atomically, owner-only.
-    ///
-    /// A set with nothing left in it removes the file instead of leaving an
-    /// empty husk on disk, so `logout` really does leave no trace.
+    /// Write the credential file atomically, owner-only. An empty set
+    /// removes the file instead.
     pub fn save(&self, file: &CredentialFile) -> Result<(), StoreError> {
         let mut file = file.clone();
         file.prune();
@@ -361,17 +321,12 @@ impl CredentialStore {
         CredentialLock::acquire(&self.dir)
     }
 
-    /// Run one read-modify-write of the credential file as a transaction.
+    /// Run one read-modify-write of the credential file under the lock.
     ///
-    /// **This is the only correct way to change the credential file.** The
-    /// file is loaded INSIDE the lock and saved before the lock is
-    /// released, so a caller can never write back a snapshot taken before
-    /// another process rotated the tokens - which would resurrect a refresh
-    /// token the server has already retired and force a fresh login.
-    ///
-    /// The closure must not wait for a human, a browser, or the network:
-    /// the lock is held for its whole duration and every other `otl`
-    /// process blocks behind it. Gather input first, then call this.
+    /// The only correct way to change the file: loading inside the lock
+    /// means a stale snapshot can never resurrect a rotated refresh token.
+    /// The closure must not wait for a human or the network, since every
+    /// other `otl` process blocks behind the lock.
     pub fn update<T, E>(
         &self,
         edit: impl FnOnce(&mut CredentialFile) -> Result<T, E>,
@@ -387,11 +342,8 @@ impl CredentialStore {
     }
 }
 
-/// Reduce a TOML syntax error to a position in the file.
-///
-/// The `toml` crate renders the offending source line in its own error
-/// Display. In a credential file that line is a token, so only the
-/// coordinates may be reported.
+/// Reduce a TOML syntax error to a position in the file, since the `toml`
+/// crate's Display quotes the offending line.
 fn parse_position(text: &str, span: Option<std::ops::Range<usize>>) -> String {
     let Some(span) = span else {
         return "syntax error".to_string();

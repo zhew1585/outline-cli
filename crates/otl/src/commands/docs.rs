@@ -1,13 +1,9 @@
 //! `otl docs ...` - the curated document commands.
 //!
-//! Everything here is a thin, opinionated shell over the generic engine:
-//! flags are turned into `key=value` arguments for a compiled operation,
-//! sent through the one request channel, and rendered by picking fields
-//! (see [`crate::fields`]). There is no bespoke HTTP, no bespoke
-//! pagination, and no bespoke table code in this module tree.
-//!
-//! Unlike `otl api`, these flags and their output ARE a stable contract
-//! (semver), which is why the surface is deliberately small.
+//! A thin shell over the generic engine: flags become `key=value` arguments
+//! for a compiled operation, and output is rendered by picking fields (see
+//! [`crate::fields`]). Unlike `otl api`, these flags and their output are a
+//! semver contract, so the surface stays small.
 
 mod anchor;
 mod content;
@@ -63,9 +59,7 @@ enum DocsCommand {
 /// Run the requested `otl docs` subcommand.
 ///
 /// `json_requested` is the literal `--json` flag, which only `docs view`
-/// needs: its default output is the document's markdown, so a pipe gets
-/// markdown and JSON has to be asked for explicitly. Every other
-/// subcommand follows the usual dual-state rule, already encoded in `mode`.
+/// needs: it prints markdown even to a pipe unless JSON is asked for.
 pub fn run(
     args: &DocsArgs,
     mode: OutputMode,

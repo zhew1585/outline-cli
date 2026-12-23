@@ -1,8 +1,7 @@
 //! Scalar `key=value` coercion: raw CLI text to a typed JSON value.
 //!
-//! Coercion is exact by construction: a value that cannot be represented
-//! faithfully in JSON is rejected locally rather than silently rounded on
-//! the wire.
+//! A value that cannot be represented exactly in JSON is rejected locally
+//! rather than rounded on the wire.
 
 use serde_json::{Number, Value};
 

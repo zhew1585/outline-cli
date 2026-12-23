@@ -1,8 +1,4 @@
 //! Shared fixtures for the `otl docs export` end-to-end tests.
-//!
-//! Split out so both export test files build the same mock collection and
-//! read the same output tree; the two files differ in what they assert, not
-//! in how they set it up.
 
 #![allow(dead_code)]
 
@@ -13,9 +9,8 @@ use serde_json::{json, Value};
 use wiremock::matchers::{body_partial_json, method, path as request_path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// A syntactically valid collection id. The vendored spec declares
-/// `collectionId` as `format: uuid`, so the engine rejects anything else
-/// locally - before any request, which is the intended behaviour.
+/// A syntactically valid collection id: the spec declares `collectionId` as
+/// `format: uuid`, so the engine rejects anything else locally.
 pub const COLLECTION: &str = "11111111-1111-4111-8111-111111111111";
 
 /// One row of `documents.list`.

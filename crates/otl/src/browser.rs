@@ -77,33 +77,21 @@ impl Opener {
 
 /// Open `url` with the resolved opener.
 ///
-/// The opener's own stdout and stderr are discarded: `xdg-open` and friends
-/// are chatty, and their output would pollute the data stream. Failure to
-/// launch is a real error (exit code 1) - the caller is expected to have
-/// printed the URL first, so the user can still open it by hand.
+/// The opener's stdout and stderr are discarded so they cannot pollute the
+/// data stream. Failure to launch is an error (exit code 1); the caller
+/// should have printed the URL first.
 pub fn open(url: &str) -> Result<(), CliError> {
     launch(&Opener::from_env(), url)
 }
 
-/// Ask the desktop to open `url` and return WITHOUT waiting for it.
+/// Ask the desktop to open `url` and return without waiting for it.
 ///
-/// [`open`] waits for the opener to exit, which is what a one-shot "show me
-/// this document" wants: a helper that fails should be a failure. A browser
-/// login cannot wait. `$BROWSER` may name the browser itself rather than a
-/// helper - `BROWSER=firefox` is ordinary - and such a process does not exit
-/// until the browser window closes, so waiting here would mean the CLI never
-/// reaches the point where it listens for the redirect. The login flow
-/// prints the URL either way, so not waiting also costs nothing: a failure
-/// to launch is a notice, not an error.
+/// For the browser login: `$BROWSER` may name the browser itself, which
+/// does not exit until its window closes, and the login has to go on to
+/// listen for the redirect.
 pub fn spawn(url: &str) -> Result<(), CliError> {
     let opener = Opener::from_env();
-    Command::new(&opener.program)
-        .args(&opener.args)
-        // The URL is one argument, always last, never parsed by a shell.
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    command(&opener, url)
         .spawn()
         .map(|_child| ())
         .map_err(|error| {
@@ -117,24 +105,29 @@ pub fn spawn(url: &str) -> Result<(), CliError> {
         })
 }
 
-/// Spawn one opener for `url`.
-fn launch(opener: &Opener, url: &str) -> Result<(), CliError> {
-    let status = Command::new(&opener.program)
+/// The opener invocation for `url`, with its output discarded.
+fn command(opener: &Opener, url: &str) -> Command {
+    let mut command = Command::new(&opener.program);
+    command
         .args(&opener.args)
         // The URL is one argument, always last, never parsed by a shell.
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| {
-            CliError::failure(anyhow!(
-                "could not launch {} to open the document ({}); \
+        .stderr(Stdio::null());
+    command
+}
+
+/// Run one opener for `url` and wait for it.
+fn launch(opener: &Opener, url: &str) -> Result<(), CliError> {
+    let status = command(opener, url).status().map_err(|error| {
+        CliError::failure(anyhow!(
+            "could not launch {} to open the document ({}); \
                  set {ENV_BROWSER} to a command that opens a URL",
-                opener.program.to_string_lossy(),
-                error.kind()
-            ))
-        })?;
+            opener.program.to_string_lossy(),
+            error.kind()
+        ))
+    })?;
     if !status.success() {
         return Err(CliError::failure(anyhow!(
             "{} exited without opening the document",

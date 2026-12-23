@@ -1,22 +1,14 @@
 //! Typed errors for credential storage and the OAuth flows.
 //!
-//! Credential hygiene works the same way as in `engine::error`: every field
-//! is credential-free BY CONSTRUCTION, so Debug, Display and the whole
-//! `source()` chain are safe to print.
+//! Every field is credential-free, so Debug, Display and the `source()`
+//! chain are safe to print. Sanitize at construction, never at display time:
 //!
-//! - Server-provided text (an OAuth `error_description`, a TOML parse
-//!   message) is never carried verbatim. Endpoint text goes through
-//!   [`engine::sanitize::clean_server_text`] with every secret we sent as
-//!   the redaction key; TOML parse failures are reduced to a line/column,
-//!   because the `toml` crate's own Display quotes the offending source
-//!   line - which in a credential file is a token.
-//! - Any URL-derived text is reduced to an origin (`scheme://host[:port]`).
-//! - Filesystem paths ARE carried: the fix instructions required by the
-//!   credential-hygiene story (`chmod 600 <path>`) are useless without
-//!   them, and they are the user's own configuration paths.
-//!
-//! Preserve the invariant when adding variants: sanitize at construction,
-//! never at display time.
+//! - Endpoint text goes through [`engine::sanitize::clean_server_text`] with
+//!   every secret we sent as the redaction key. TOML parse failures are
+//!   reduced to a line/column, because the `toml` crate's Display quotes the
+//!   offending line, which here is a token.
+//! - URL-derived text is reduced to an origin (`scheme://host[:port]`).
+//! - Filesystem paths are carried, so fix instructions can name them.
 
 use std::fmt;
 
@@ -188,24 +180,12 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    /// The CONDITION this error reports, with no verdict about what the
-    /// caller is going to do about it.
-    ///
-    /// `Display` is written for the path that REFUSES - a write, or taking
-    /// the refresh lock - and says so ("refusing to use it"). A health
-    /// report refuses nothing: `otl auth info` prints one and carries on,
-    /// and `otl doctor` grades a directory problem as a warning and then
-    /// READS the file, because the read path checks the open descriptor
-    /// rather than the directory around it. Printing the refusal there is
-    /// the report contradicting itself.
-    ///
-    /// Exhaustive: a new variant has to say which of the two it is, rather
-    /// than inherit a `Display` that may carry a verdict.
+    /// The condition this error reports, without `Display`'s "refusing to
+    /// use it" verdict, for health reports (`otl auth info`, `otl doctor`)
+    /// that carry on after reporting.
     pub fn condition(&self) -> String {
         match self {
-            // The three the directory check can produce. Same facts as
-            // `Display`, minus the verdict and the fix instruction (a
-            // report states what it sees; the caller says what it will do).
+            // The three the directory check can produce.
             Self::DirectoryTooOpen { path, mode } => format!(
                 "{path} is writable by other users (permissions {mode}); anyone who \
                  can write there can delete or replace what is in it"
@@ -216,8 +196,7 @@ impl StoreError {
             Self::NotARegularFile { path, kind } => {
                 format!("{path} is {kind}, not a credential file")
             }
-            // Everything else carries no verdict, or is never turned into a
-            // description: its own message is the honest one.
+            // These carry no verdict, or are never used in a report.
             Self::NoConfigDir
             | Self::Permissions { .. }
             | Self::Read { .. }
@@ -378,13 +357,9 @@ pub enum OAuthError {
     /// A write would add credentials for one instance to a profile that
     /// already belongs to another.
     ///
-    /// Refused rather than merged or silently overwritten. Merging is what
-    /// made the read-side binding defeatable: a profile holding instance
-    /// A's OAuth session with its `origin` rewritten to B sends A's token
-    /// to B on the very next request, because OAuth outranks the API key
-    /// that was just added. Overwriting silently is no better - it would
-    /// throw away a session without revoking it and orphan a dynamic client
-    /// registration on the server.
+    /// Merging would send A's OAuth session to B, because OAuth outranks the
+    /// API key just added. Overwriting would drop a session without revoking
+    /// it and orphan a dynamic client registration.
     #[error(
         "profile {profile:?} already holds credentials for {stored}, and \
          this command would add credentials for {current}.\n\
@@ -407,9 +382,8 @@ pub enum OAuthError {
 
     /// An endpoint recorded in the credential file is not TLS-protected.
     ///
-    /// Checked again at USE time, not only when it was stored: a credential
-    /// file can be edited, can predate a rule, or can be carried between
-    /// machines, and the value is about to receive a refresh token.
+    /// Checked at use time too, since the file can be edited, predate a
+    /// rule, or move between machines.
     #[error(
         "the {what} recorded for profile {profile:?} is not safe to use: \
          {detail}.\nRun `otl auth login` to re-discover this instance's \
@@ -445,10 +419,8 @@ pub enum OAuthError {
     /// A dynamic registration exists on the server but could not be
     /// recorded locally, and the compensating delete also failed.
     ///
-    /// The worst outcome in the whole flow: an application on the server
-    /// that nothing can ever delete. Reported with the client id so an
-    /// administrator can find it (a public client's id is not a secret -
-    /// it travels in the authorization URL).
+    /// Reported with the client id so an administrator can find it. A public
+    /// client's id is not a secret: it travels in the authorization URL.
     #[error(
         "otl registered itself on {origin} as client {client_id}, but the \
          registration could not be saved ({reason}) and could not be undone \
@@ -468,7 +440,7 @@ pub enum OAuthError {
     },
 
     /// A superseded dynamic registration could not be removed, so a new one
-    /// was NOT created.
+    /// was not created.
     ///
     /// Registering again would overwrite the only credential that can ever
     /// delete the old one, so the flow stops instead.
@@ -586,9 +558,7 @@ impl OAuthError {
     /// Whether the failure means the grant itself was rejected, so no
     /// retry can help and the user has to authenticate again.
     ///
-    /// A 4xx from the token endpoint is the server saying "this code or
-    /// refresh token is not valid" - `invalid_grant` and friends. 429 is
-    /// excluded: that is throttling, and the grant may still be good.
+    /// Any 4xx except 429 (throttling, the grant may still be good).
     pub fn is_grant_rejected(&self) -> bool {
         matches!(
             self,
@@ -603,18 +573,10 @@ impl OAuthError {
 
     /// Whether retrying this could never succeed.
     ///
-    /// Two families qualify. A stored endpoint that may not be used -
-    /// plaintext, or belonging to another instance - is refused by a local
-    /// rule that no amount of waiting changes. And a 400/401/403 from an
-    /// OAuth endpoint is the server rejecting the credential itself
-    /// (`invalid_client`, a revoked management token), not a transient
-    /// condition; 429 and 5xx are excluded because those genuinely do clear.
-    ///
-    /// Callers use this to choose their WORDING and whether to keep
-    /// credentials for a retry. Getting it wrong is not dangerous - the
-    /// conservative branch only ever preserves credentials - but telling a
-    /// user to retry something that cannot succeed wastes their time and
-    /// hides the real remedy.
+    /// True for a stored endpoint refused by a local rule (plaintext or
+    /// foreign), and for a 400/401/403 rejecting the credential itself.
+    /// Callers use it to pick their wording and whether to keep credentials
+    /// for a retry.
     pub fn is_permanent(&self) -> bool {
         match self {
             Self::InsecureTransport { .. }
@@ -651,8 +613,6 @@ mod tests {
 
     #[test]
     fn a_locally_refused_stored_endpoint_is_permanent() {
-        // These are classified as permanent: retrying would be advised
-        // only to hit the same local refusal every time.
         let permanent: Vec<OAuthError> = vec![
             OAuthError::InsecureTransport {
                 what: "the stored client management URI",

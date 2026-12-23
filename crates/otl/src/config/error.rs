@@ -1,25 +1,13 @@
 //! Configuration errors and the rules for what a diagnostic may contain.
 //!
-//! Two invariants hold for every message in this module:
-//!
-//! - no value from the config file is echoed, because a user who wrongly put
-//!   a credential there must not see it again in a diagnostic, a log or a
-//!   Debug rendering;
-//! - every NAME or PATH that is echoed goes through [`sanitize_name`] or
-//!   [`sanitize_path`] first, because a TOML quoted key and a `--config`
-//!   argument can both carry ESC, BEL and newline bytes straight into a
-//!   terminal, where they forge hyperlinks, retitle the window or fake an
-//!   additional `error:` line.
-//!
-//! `Debug` renders NO field content at all - only the variant name and
-//! non-textual scalars - because `Display` has to name the profile the
-//! user must fix, and a name must not reach the unbounded surface that
-//! lands in logs, panics and error chains.
-//!
-//! `Display` is bounded for ANY construction of these variants, not
-//! just the ones this crate builds: every string field is passed through a
-//! sanitizer with a length cap on the way out, because the variants are
-//! public and their fields can hold arbitrary text.
+//! - No value from the config file is echoed, since it could be a misplaced
+//!   credential.
+//! - Every name or path that is echoed goes through [`sanitize_name`] or
+//!   [`sanitize_path`], since it can carry terminal control bytes.
+//! - `Display` sanitizes and caps every string field, for any construction
+//!   of these public variants.
+//! - `Debug` renders no field text, only the variant name and non-textual
+//!   scalars.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -33,27 +21,17 @@ use super::{
 const MAX_NAME_CHARS: usize = 64;
 /// Replacement for a control character in a name echoed in a diagnostic.
 const CONTROL_PLACEHOLDER: char = '\u{fffd}';
-/// Config-file keys that would hold a credential. Trapped structurally, so
-/// the value is never even deserialized.
+/// Config-file keys that would hold a credential.
 const CREDENTIAL_KEYS: &str = "`api_key` / `token`";
 /// Maximum number of profile names listed in one diagnostic.
 const MAX_LISTED_PROFILES: usize = 20;
 /// Maximum number of characters kept from a path echoed in a diagnostic.
-///
-/// Larger than [`MAX_NAME_CHARS`]: a legitimate path is much longer than a
-/// legitimate profile name, and the point here is a bound, not brevity.
 const MAX_PATH_CHARS: usize = 200;
 /// Maximum number of characters kept from any other free-form text field.
 const MAX_TEXT_CHARS: usize = 300;
 
-/// Whether a character must not be forwarded into a diagnostic.
-///
-/// Every category from [`crate::text`], with no exceptions and no
-/// per-category distinction: a diagnostic is the one surface where making
-/// tampering visible matters more than preserving the text, so each one is
-/// replaced with a visible marker rather than dropped or kept. A category
-/// added later is covered automatically, because this asks whether the
-/// character is classified at all.
+/// Whether a character must not be forwarded into a diagnostic: any
+/// character [`crate::text`] classifies at all.
 fn is_unsafe_in_diagnostic(c: char) -> bool {
     crate::text::hazard(c).is_some()
 }
@@ -81,32 +59,25 @@ fn scrub(text: &str, max_chars: usize) -> String {
 /// Make a name from the config file or the command line safe to print in a
 /// diagnostic.
 ///
-/// A TOML quoted key and a `--profile` argument are both caller-controlled
-/// text, and can carry ESC, BEL, bidi overrides or zero-width characters -
-/// enough to recolour the terminal, retitle its window, reverse the visual
-/// order of the rest of the message, or forge additional diagnostic lines on
-/// stderr. Applied even when stderr is not a terminal, because the consumer
-/// may be one. The result is also length-capped, so a name cannot flood the
-/// output.
+/// A TOML quoted key or a `--profile` argument can carry ESC, bidi overrides
+/// or zero-width characters. Applied even when stderr is not a terminal,
+/// because the consumer may be one. The result is length-capped.
 pub fn sanitize_name(name: &str) -> String {
     scrub(name, MAX_NAME_CHARS)
 }
 
 /// Make free-form text safe to print in a diagnostic.
 ///
-/// Applies to the string fields of this crate's own error variants too: they
-/// are public, so their contents are not guaranteed to be anything.
+/// Applies to the string fields of this crate's own public error variants
+/// too.
 pub fn sanitize_text(text: &str) -> String {
     scrub(text, MAX_TEXT_CHARS)
 }
 
 /// Make a filesystem path safe to print in a diagnostic.
 ///
-/// `Path::display()` is lossy for non-UTF-8 but passes control bytes through
-/// unchanged, and a path is caller-controlled (`--config`,
-/// `OUTLINE_CONFIG`). Without this, `--config` carrying an OSC 8 sequence
-/// plants a clickable hyperlink in the user's terminal, and an embedded
-/// newline lets it forge a second `error:` line.
+/// `Path::display()` passes control bytes through unchanged, and a path is
+/// caller-controlled (`--config`, `OUTLINE_CONFIG`).
 pub fn sanitize_path(path: &Path) -> String {
     scrub(&path.display().to_string(), MAX_PATH_CHARS)
 }
@@ -127,8 +98,8 @@ pub enum ConfigError {
         profile: String,
         /// The variable that must hold its key.
         variable: String,
-        /// Whether the global `OUTLINE_API_KEY` is set - deliberately not
-        /// used here, and worth saying so.
+        /// Whether the global `OUTLINE_API_KEY` is set. It is not used, and
+        /// the message says so.
         global_set: bool,
         /// How the profile was selected, so the advice names an action the
         /// user can actually take.
@@ -153,12 +124,6 @@ pub enum ConfigError {
         profile: String,
     },
     /// `OUTLINE_URL` disagrees with the selected profile's own base URL.
-    ///
-    /// Refused rather than resolved: the profile decides which credential is
-    /// sent, so it must also decide where. Neither answer is safe to pick
-    /// silently - honouring the variable sends the profile's key to a server
-    /// the profile never named, and ignoring it discards configuration
-    /// without saying so.
     ConflictingUrl {
         /// The profile in effect.
         profile: String,
@@ -208,13 +173,8 @@ pub enum ConfigError {
         /// Where in the file (`top level` or a profile name).
         location: String,
     },
-    /// The resolved authentication method has no implementation yet.
     /// The credential file holds nothing for the selected profile under the
     /// resolved authentication method.
-    ///
-    /// Distinct from [`Self::MissingApiKey`]: that one means "no variable is
-    /// exported", this one means "the file that `otl auth` writes has no
-    /// entry here", and the remedy is a different command.
     MissingStoredCredential {
         /// Selected profile, when one is in effect.
         profile: Option<String>,
@@ -223,7 +183,7 @@ pub enum ConfigError {
         /// Absolute path of the credential file.
         path: PathBuf,
     },
-
+    /// The resolved authentication method has no implementation yet.
     UnsupportedAuthMethod {
         /// The profile in effect, when one was selected.
         profile: Option<String>,
@@ -276,13 +236,7 @@ impl fmt::Display for ConfigError {
     }
 }
 
-/// "There is no credential to use."
-///
-/// Names all THREE ways to supply one, not just the variable: two of them
-/// (`otl auth login`, `otl auth set-key`) put the credential in the
-/// owner-only credential file, which is the better place for it, and a user
-/// told only about the variable would export a long-lived key into their
-/// shell environment for want of knowing the alternative.
+/// "There is no credential to use", naming all three ways to supply one.
 fn write_missing_api_key(f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(
         f,
@@ -352,10 +306,7 @@ fn write_conflicting_url(
     profile: &str,
     source: ProfileSource,
 ) -> fmt::Result {
-    // Neither URL is printed: a base URL can carry credentials in its
-    // userinfo, path or query. The way out is phrased for the layer that
-    // actually selected the profile - "drop --profile" is not an action a
-    // user with `default_profile` in their config file can take.
+    // Neither URL is printed: a base URL can carry credentials.
     write!(
         f,
         "{ENV_URL} names a different instance than profile {:?} declares, so \
@@ -409,15 +360,11 @@ fn write_ambiguous_var(
 
 fn write_missing_url(f: &mut fmt::Formatter<'_>, profile: Option<&str>) -> fmt::Result {
     if let Some(profile) = profile {
-        // Sanitized, and quoted rather than interpolated into a TOML header,
-        // so a name carrying control bytes cannot reach the terminal raw.
         let profile = sanitize_name(profile);
         write!(
             f,
-            // Not "or set OUTLINE_URL": with a profile in effect an
-            // environment URL resolves but cannot be bound to that
-            // profile's credential, so recommending it would recommend the
-            // next error.
+            // Not "or set OUTLINE_URL": with a profile in effect, that URL
+            // could not be bound to the profile's credential.
             "profile {profile:?} has no base URL.\n\
              Add `url = \"https://docs.example.com\"` under that profile in \
              {CONFIG_FILE_NAME}, or pass --url for a one-off."
@@ -441,8 +388,7 @@ fn write_unknown_profile(
 ) -> fmt::Result {
     match name {
         Some(name) => write!(f, "unknown profile {:?}: ", sanitize_name(name))?,
-        // The name came from the config file's `default_profile`; its value
-        // is file content, which is never echoed.
+        // From `default_profile`: file content, never echoed.
         None => write!(
             f,
             "the config file's `default_profile` names a profile it does not define: "
@@ -469,8 +415,7 @@ fn write_unknown_profile(
 }
 
 /// Render the defined profile names for a diagnostic: each sanitized and
-/// quoted, and the list itself capped so a config file with hundreds of
-/// profiles cannot flood stderr.
+/// quoted, and the list capped.
 fn profile_list(available: &[String]) -> String {
     let mut listed: Vec<String> = available
         .iter()
@@ -520,9 +465,8 @@ fn write_missing_profile_key(
 
 /// "The credential file has nothing for this profile."
 ///
-/// Names the file so the user can see where it looked, and the command that
-/// puts something there. The path is scrubbed like any other foreign text:
-/// it can come from `OUTLINE_CONFIG_DIR`.
+/// The path is scrubbed like any other foreign text: it can come from
+/// `OUTLINE_CONFIG_DIR`.
 fn write_missing_stored(
     f: &mut fmt::Formatter<'_>,
     profile: Option<&str>,
@@ -587,15 +531,8 @@ impl ConfigError {
 }
 
 impl fmt::Debug for ConfigError {
-    /// Manual impl: the variant name and non-textual scalars only.
-    ///
-    /// Neither the derived Debug nor a forward to `Display` is safe here.
-    /// The derived one prints raw names, paths and the whole `available`
-    /// list; `Display` prints sanitized ones, but it MUST name the profile
-    /// the user has to fix, and Debug is the surface that ends up in logs,
-    /// panic messages and error chains, where nothing needs naming. So Debug
-    /// carries no field text at all: what remains identifies the failure
-    /// without disclosing anything about the configuration.
+    /// Manual impl: the variant name and non-textual scalars only. Debug
+    /// lands in logs and panic messages, where nothing needs naming.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ConfigError::{}", self.variant())?;
         match self {

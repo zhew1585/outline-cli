@@ -1,25 +1,17 @@
 #!/usr/bin/env bash
-# Run every local gate and report each one's REAL exit status.
+# Run every local gate and report each one's real exit status.
 #
-# This exists because of a mistake worth not repeating: checking a gate with
-#
-#     cargo fmt --all -- --check 2>&1 | tail -1 && echo "PASS"
-#
-# tests `tail`'s exit status, not the gate's. `tail` always succeeds, so that
-# line prints PASS for a failing gate - and it did, for several pushes, until
-# CI disagreed on all three platforms at once. Anything that summarises a
-# gate must capture its status before piping.
+# Capture a gate's status before piping its output: `gate | tail -1 && echo
+# PASS` tests `tail`, which always succeeds.
 #
 # Usage: bash scripts/check-all.sh [--linux]
 #   --linux    also run the suite on real Linux in docker (needs docker)
 #
-# `--linux` runs the suite on Linux from a Mac, which is how a Linux
-# regression shows up before CI; on a Linux host it repeats the plain run.
+# `--linux` runs the suite on Linux from a Mac; on a Linux host it repeats
+# the plain run.
 set -uo pipefail
 
-# `|| exit` matters here for the same reason as the header above: without it a
-# failed cd would run every gate against whatever directory we happened to be
-# in and report the results as if they were this repository's.
+# Without `|| exit`, a failed cd would run every gate in the wrong directory.
 cd "$(dirname "$0")/.." || exit 1
 export PATH="$HOME/.cargo/bin:$PATH"
 
@@ -66,29 +58,19 @@ done
 
 if [ "$WITH_LINUX" = 1 ]; then
   echo "real linux (docker):"
-  # The target dir is a host mount, not a path inside the container: the
-  # container's own filesystem is small enough that a debug build of the
-  # whole workspace fills it and the link step fails with ENOSPC, which
-  # reads like a build error and is not one.
+  # The target dir is a host mount: a full debug build fills the container's
+  # own filesystem and the link fails with ENOSPC.
   #
-  # --user matters for correctness, not tidiness. Containers run as root by
-  # default, and root has CAP_DAC_OVERRIDE: it ignores permission bits. Any
-  # test that asserts a permission is ENFORCED therefore gets the wrong
-  # answer - `a_write_into_an_unwritable_directory_reports_failure` writes
-  # into a 0500 directory and expects a failure, and as root the write
-  # succeeds, so the test fails here while being correct everywhere else.
-  # Running as the invoking user is what makes this gate agree with CI.
-  #
-  # CARGO_HOME has to move with it: the image's is root-owned, so a non-root
-  # cargo cannot write the registry index into it and the build dies before
-  # any test runs.
+  # --user: root ignores permission bits, so tests that expect a permission
+  # failure (a write into a 0500 directory) would fail as root. CARGO_HOME
+  # moves too, because the image's is root-owned.
   mkdir -p target/linux target/linux-cargo
   run "linux cargo test" docker run --rm \
     --user "$(id -u):$(id -g)" \
     -v "$PWD":/w -v "$PWD/target/linux":/linux-target \
     -v "$PWD/target/linux-cargo":/linux-cargo -w /w \
     -e CARGO_TARGET_DIR=/linux-target -e CARGO_HOME=/linux-cargo \
-    rust:1.98-slim \
+    rust:1-slim \
     cargo test --workspace
 fi
 

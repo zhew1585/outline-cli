@@ -1,7 +1,6 @@
 //! Generic OpenAPI RPC engine.
 //!
-//! This crate is deliberately service-agnostic: it knows nothing about any
-//! particular API vendor. It provides:
+//! Service-agnostic: it knows nothing about any particular API vendor.
 //!
 //! - [`ir`]: the versioned intermediate representation (IR) describing RPC
 //!   operations compiled from an OpenAPI spec at build time.
@@ -13,8 +12,7 @@
 //!   renew-and-replay hook it uses when the server rejects one.
 //! - [`error`]: typed engine errors.
 //! - [`fetch`]: the plain-document channel (one unauthenticated GET), used
-//!   to retrieve a spec; separate from the credential-carrying request
-//!   channel on purpose (see the module docs).
+//!   to retrieve a spec; separate from the credential-carrying channel.
 //! - [`sanitize`]: the credential-hygiene pipeline every piece of
 //!   server-provided text passes through at error construction time.
 //! - [`paginate`]: auto-pagination driven by a caller-supplied

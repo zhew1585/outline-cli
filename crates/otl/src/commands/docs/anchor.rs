@@ -1,43 +1,14 @@
 //! Anchoring a partial write, and pinning it to the revision it was
 //! computed from.
 //!
-//! `otl docs update` has three ways to change part of a body rather than
-//! all of it - `--section`, `--delete-section`, and `--mode patch` - and all
-//! three become the same underlying write: `documents.update` with
-//! `editMode=patch` and a `findText`. This module is everything those three
-//! share, which is exactly the two ways that write can go wrong.
-//!
-//! # The anchor has to be unique
-//!
-//! `findText` is a plain string match, so an anchor occurring twice leaves
-//! the server to choose, and its choice is not part of the published
-//! contract. The two paths reach that guarantee differently, and the
-//! difference is the point:
-//!
-//! - a section address supplies an intended POSITION, so
-//!   [`super::section`] can widen the anchor outward from it until the body
-//!   contains it once. Uniqueness becomes a counted fact.
-//! - `--find-text` supplies only a string, so there is nothing to widen
-//!   from and [`verify`] can only refuse. What it can do that a local-file
-//!   editor cannot is say *where* the matches are and which section each
-//!   one sits in, because the heading tree is already parsed. That is what
-//!   turns "3 matches" into a next step instead of a retry in the dark.
-//!
-//! # The body has to still be the body
-//!
-//! An anchor computed from text that has since changed can still match, in
-//! a place that now means something else. So every path here pins its write
-//! to the revision it read, by sending `lastRevision`.
-//!
-//! That asks the server to close the window between this CLI's own read and
-//! its write, which is milliseconds - and only asks, because not every
-//! instance implements the field (see [`require_revision`]). The window
-//! that actually matters is longer and this CLI cannot see it: an agent
-//! reads a section on one turn and writes it two turns later, and by then
-//! its own copy is stale while every read this module performs is fresh.
-//! `--if-revision` is the caller's half of the check for exactly that - it
-//! asserts the revision the CALLER last saw, and it is enforced HERE,
-//! locally, on every path, before anything is sent.
+//! `--section`, `--delete-section` and `--mode patch` all become
+//! `documents.update` with `editMode=patch` and a `findText`. The anchor must
+//! be unique: a section address lets [`super::section`] widen it until it
+//! is, while `--find-text` has no position to widen from, so [`verify`]
+//! refuses and lists where the matches are. The body must also still be the
+//! one the anchor was computed from, so every write sends `lastRevision`,
+//! and a caller's `--if-revision` is checked locally before anything is
+//! sent.
 
 use anyhow::anyhow;
 use serde_json::Value;
@@ -64,22 +35,13 @@ const PATCH_MODE: &str = "patch";
 pub(super) struct Plan {
     /// `text`, and `editMode`/`findText` when there is an anchor.
     pub args: Vec<(String, String)>,
-    /// Sent as `lastRevision`, which asks the server to reject a write
-    /// whose anchor was computed against a body that has since moved.
-    ///
-    /// A request, not a guarantee: not every instance implements it (see
-    /// [`require_revision`]), so this rides alongside a local check rather
-    /// than standing in for one.
+    /// Sent as `lastRevision`. Not every instance honours it (see
+    /// [`require_revision`]), so it complements the local check.
     pub pinned: Option<u64>,
 }
 
-/// A revision the caller asserted, and where they asserted it.
-///
-/// The origin is carried because it is the only difference between the two
-/// refusals a mismatch can produce. "Not the 16 given to --if-revision" is
-/// wrong - and confusing - for someone who never typed that flag and is
-/// writing back an exported file, and the remedy differs too: re-read, or
-/// re-export.
+/// A revision the caller asserted, and where they asserted it. The origin
+/// picks the wording and remedy of a mismatch refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pin {
     /// The revision the caller's copy was taken from.
@@ -89,9 +51,6 @@ pub(super) struct Pin {
 }
 
 /// Where a pinned revision came from.
-///
-/// Named for the pin rather than just `Origin`, because `content::Origin`
-/// already means "where the body came from" in this module tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PinSource {
     /// `--if-revision N`, typed by the caller.
@@ -127,9 +86,7 @@ impl PinSource {
 
 /// Read the document's current markdown body and revision.
 ///
-/// This is also where a [`Pin`] is enforced. Checking it locally rather
-/// than leaving it to `lastRevision` alone is deliberate, and the reason is
-/// stronger than it first looks - see [`require_revision`].
+/// Also enforces a [`Pin`] locally (see [`require_revision`] for why).
 pub(super) fn current_body(
     session: &Session,
     id: &str,
@@ -151,27 +108,12 @@ pub(super) fn current_body(
 }
 
 /// Enforce `--if-revision` for a write that does not otherwise read the
-/// document.
+/// document. Costs one `documents.info`, only when a revision was asserted.
 ///
-/// # Why this exists rather than trusting `lastRevision`
-///
-/// The spec declares `lastRevision` and documents it as rejecting a stale
-/// write with HTTP 409. Real instances do not all implement it: on one
-/// tested Outline, `--if-revision 999` against a document at revision 17
-/// was accepted and written. The write that has the most to lose is
-/// exactly the one that used to rely on it - a whole-body replace, where
-/// the local copy overwrites the page outright - so a promise this CLI
-/// makes in its own help cannot be delegated to a field the server may
-/// ignore.
-///
-/// So every `--if-revision` is checked HERE, against a revision this CLI
-/// read. `lastRevision` is still sent: on a server that honours it, it
-/// closes the window between this read and the write, which nothing local
-/// can. Neither mechanism is load-bearing alone; the local one is the one
-/// that is always there.
-///
-/// Costs one `documents.info`, and only when the caller (or an exported
-/// file's frontmatter) actually asserted a revision.
+/// The spec says a stale `lastRevision` is rejected with HTTP 409, but some
+/// instances ignore the field and write anyway, so the check is made
+/// locally. `lastRevision` is still sent to close the window between this
+/// read and the write.
 pub(super) fn require_revision(
     session: &Session,
     id: &str,
@@ -190,10 +132,8 @@ pub(super) fn require_revision(
 
 /// Refuse the write when the caller's revision is not the current one.
 ///
-/// A server that reports no revision at all is also a refusal: the caller
-/// asked for a guarantee, and "could not check" is not that guarantee. On a
-/// write that replaces a whole page, quietly proceeding would be the worst
-/// of the three outcomes.
+/// A server that reports no revision is also a refusal: the check the
+/// caller asked for could not be made.
 fn check_revision(id: &str, pin: Pin, current: Option<u64>) -> Result<(), CliError> {
     let Pin { revision, origin } = pin;
     match current {
@@ -215,8 +155,7 @@ fn check_revision(id: &str, pin: Pin, current: Option<u64>) -> Result<(), CliErr
 
 /// Turn a section edit into the smallest write that expresses it.
 ///
-/// `replacement` is `None` for a deletion, which is the one case where an
-/// empty result is the intent rather than an accident.
+/// `replacement` is `None` for a deletion.
 pub(super) fn section_plan(
     text: &str,
     pinned: Option<u64>,
@@ -252,9 +191,8 @@ fn edit_args(edit: Edit, flag: &str, address: &str) -> Result<Vec<(String, Strin
             ("findText".to_string(), find_text),
         ]),
         Edit::Replace { text: whole } => {
-            // Removing the only section of a page empties it. That is the
-            // one outcome the blank-body guard exists for, and a section
-            // address is not an explicit enough way to ask for it.
+            // Removing the only section empties the page; a section address
+            // is not an explicit enough way to ask for that.
             if whole.trim().is_empty() {
                 return Err(CliError::usage(anyhow!(
                     "{flag} {address:?} covers the whole document, so this \
@@ -336,11 +274,9 @@ fn positions(located: &[section::Location]) -> String {
 
 /// Explain a rejection that the revision pin is the likely cause of.
 ///
-/// Outline answers a `lastRevision` mismatch with HTTP 409, which the shared
-/// mapping classifies as "request rejected" (exit 3) - correct, and not
-/// self-explanatory. The generic mapping is deliberately not changed: 409
-/// means other things on other operations, and only this call site knows it
-/// pinned a revision.
+/// Outline answers a `lastRevision` mismatch with HTTP 409. The generic
+/// mapping stays as is, since 409 means other things elsewhere and only
+/// this call site knows it pinned a revision.
 pub(super) fn explain_conflict(id: &str, pinned: Option<u64>, error: CliError) -> CliError {
     let Some(revision) = pinned else {
         return error;
@@ -393,13 +329,8 @@ mod tests {
         assert_eq!(planned.pinned, Some(12));
     }
 
-    /// The size claim the whole feature rests on: what goes on the wire is
-    /// the section, not the page.
-    ///
-    /// The bulk sits in a section that is NOT the one being edited, which is
-    /// the case that matters - a section runs to the next heading of its own
-    /// level or higher, so the LAST section of a page legitimately contains
-    /// everything after it.
+    /// What goes on the wire is the section, not the page. The bulk sits in
+    /// a section other than the edited one.
     #[test]
     fn a_section_patch_does_not_carry_the_rest_of_the_page() {
         let big = format!(
@@ -491,8 +422,7 @@ mod tests {
         assert!(error.to_string().contains("does not occur"), "{error}");
     }
 
-    /// The refusal has to say WHERE, and name the section each hit is in -
-    /// that is the whole reason verifying is worth a request.
+    /// The refusal says where each hit is, and which section it is in.
     #[test]
     fn a_repeated_anchor_is_reported_with_its_enclosing_sections() {
         let text = "## Deploy\n\nrestart it\n\n## Rollback\n\nrestart it\n";
@@ -534,8 +464,7 @@ mod tests {
 
         assert!(check_revision("doc-1", pin(12, PinSource::Flag), Some(12)).is_ok());
 
-        // A server that reports no revision cannot answer the question, and
-        // guessing "it is probably fine" is the wrong direction.
+        // A server that reports no revision cannot answer the question.
         let error = check_revision("doc-1", pin(12, PinSource::Flag), None).unwrap_err();
         assert_eq!(error.code, ExitCode::Usage);
         assert!(error.to_string().contains("cannot be checked"), "{error}");
@@ -543,9 +472,7 @@ mod tests {
 
     #[test]
     fn the_refusal_names_where_the_revision_came_from() {
-        // A caller writing back an exported file never typed
-        // --if-revision, so naming that flag would send them looking for
-        // an argument they did not pass - and the remedy is different.
+        // A caller writing back an exported file never typed --if-revision.
         let flag = check_revision("doc-1", pin(11, PinSource::Flag), Some(12))
             .unwrap_err()
             .to_string();

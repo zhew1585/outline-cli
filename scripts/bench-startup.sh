@@ -1,43 +1,13 @@
 #!/usr/bin/env bash
 # Measure `otl --help` cold-start time with hyperfine and fail when the mean
-# exceeds the threshold. Also reports the release binary size.
+# exceeds the threshold (10 ms, the SPEC.md acceptance line, also used by CI).
+# Also reports the release binary size.
 #
-# Performance target:
-#   mean cold start < 10 ms on a release build. This is a hard acceptance
-#   line; CI (.github/workflows/ci.yml) enforces the same 10 ms threshold.
-#
-# ---------------------------------------------------------------------------
-# Why the measurement is repeated, and why more RUNS would not have helped
-# ---------------------------------------------------------------------------
-# This gate failed once on a commit that provably did not touch startup: the
-# same binary, byte for byte, measured 10.104 ms in one CI run and 6.940 ms in
-# the next. The failing run was not short of samples - it took 392 of them, so
-# the standard error of its mean was 3.1/sqrt(392) = 0.16 ms. Its mean was
-# measured precisely; the MACHINE was slow (User 5.4 ms vs 3.9 ms on the run
-# that passed, and a 4.9-23.0 ms range against a ~5-7 ms mean on quiet runs).
-#
-# That is the shape of a shared runner losing the CPU mid-benchmark, and no
-# amount of extra runs fixes it: averaging more samples from a contended
-# machine converges on the contended machine's number. What does fix it is
-# sampling the machine again, so a single unlucky ~4-second window cannot fail
-# an innocent commit.
-#
-# So the benchmark is repeated up to STARTUP_ATTEMPTS times and the gate passes
-# on the first attempt under the threshold. This deliberately does NOT relax
-# what is measured:
-#
-#   * the threshold is unchanged, and stays the SPEC acceptance line;
-#   * the statistic is still the MEAN, because that is the word SPEC.md uses.
-#     Switching to the median would make this gate much steadier - the failing
-#     run's median was far below its mean - but it would also be a different
-#     acceptance criterion than the one promised, so it belongs in a SPEC
-#     change rather than in a flake fix;
-#   * a real regression is slower on every attempt and still fails. Only a
-#     transient wins by retrying, which is the whole point.
-#
-# Every attempt is printed, so a log showing two near-threshold attempts is
-# visible as "this is getting close" rather than hidden behind an eventual
-# pass.
+# A shared CI runner can lose the CPU for seconds mid-benchmark, and more runs
+# on a contended machine only converge on its slow number. So the benchmark
+# is repeated up to STARTUP_ATTEMPTS times and passes on the first attempt
+# under the threshold. The threshold and the statistic (the mean, as SPEC.md
+# states it) are unchanged, so a real regression fails every attempt.
 #
 # Usage:
 #   ./scripts/bench-startup.sh                      # gate at 10 ms
@@ -48,9 +18,7 @@ set -euo pipefail
 # Gate threshold in milliseconds (override via STARTUP_THRESHOLD_MS).
 THRESHOLD_MS="${STARTUP_THRESHOLD_MS:-10}"
 
-# How many times the benchmark may be repeated before the gate fails. Two is
-# enough for the observed failure mode (one bad window) and keeps a red build
-# from taking four times as long to tell you so.
+# How many times the benchmark may run before the gate fails.
 ATTEMPTS="${STARTUP_ATTEMPTS:-3}"
 
 # Seconds to wait between attempts, so a retry does not land in the same busy
@@ -72,14 +40,12 @@ cargo build --release -p outline-cli --manifest-path "${REPO_ROOT}/Cargo.toml"
 SIZE_BYTES="$(wc -c < "${BIN}" | tr -d '[:space:]')"
 echo "release binary: ${BIN} (${SIZE_BYTES} bytes)"
 
-# Pull out the mean the gate judges, plus the median and spread. The latter two
-# are not gated on - they are there so a human reading a failure can tell a
-# genuine regression (mean and median both up) from a contended runner (median
-# low, mean dragged up by a long tail).
+# Print mean, median, sd, min, max (ms) and run count. Only the mean is
+# gated; the median tells a regression from a contended runner.
 #
-# hyperfine 2 changed its JSON export: the wall-clock statistics moved from
-# the result itself to `summary.time_wall_clock`, and `count` replaced the
-# `times` list. Both layouts are read, because brew ships 2.x and apt 1.x.
+# hyperfine 2 moved the wall-clock statistics to `summary.time_wall_clock`
+# and replaced the `times` list with `count`. Both layouts are read: brew
+# ships 2.x and apt 1.x.
 read_stats() {
     python3 - "$1" <<'PYEOF'
 import json

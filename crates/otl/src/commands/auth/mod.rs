@@ -1,9 +1,8 @@
 //! `otl auth` - login, logout, API key storage, and status.
 //!
-//! Output follows the CLI contract: stdout carries the command's result
-//! (human-readable on a terminal, JSON otherwise), stderr carries prompts,
-//! progress and warnings. Nothing printed by this module is ever a
-//! credential or a fragment of one.
+//! stdout carries the result (human-readable on a terminal, JSON otherwise),
+//! stderr carries prompts, progress and warnings. Nothing printed here is
+//! ever a credential or a fragment of one.
 
 mod output;
 
@@ -185,11 +184,10 @@ fn run_login(args: &LoginArgs, mode: OutputMode, overrides: &Overrides) -> Resul
 
 /// `otl auth logout`.
 ///
-/// Deliberately does NOT resolve an instance URL: see
+/// Does not resolve an instance URL: see
 /// `auth::open_store_without_instance`. Exits non-zero when a server-side
-/// step the user asked for did not happen - the local credentials may be
-/// gone, but "the tokens are still live on the server" is not success, and
-/// a script has to be able to see the difference.
+/// step the user asked for did not happen, even if the local credentials are
+/// gone.
 fn run_logout(args: &LogoutArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
     let (profile, store) =
         auth::open_store_without_instance(overrides).map_err(auth::map_auth_error)?;
@@ -207,10 +205,8 @@ fn run_logout(args: &LogoutArgs, mode: OutputMode, overrides: &Overrides) -> Res
     }
     emit(logout_output(&profile, &report), mode)?;
     if report.remote_cleanup_failed {
-        // Exit 9 (partial failure), not 3: the local half of the logout DID
-        // happen (or was deliberately kept for a retry), so this is not a
-        // request that simply failed - it is a job that got part-way, which
-        // is exactly what code 9 means everywhere else in this CLI.
+        // Partial, not a plain failure: the local half did happen (or was
+        // kept for a retry).
         return Err(CliError::new(
             ExitCode::Partial,
             anyhow!("{}", logout_failure(&report)),
@@ -239,15 +235,12 @@ fn logout_failure(report: &logout::Report) -> String {
 
 /// `otl auth set-key`.
 ///
-/// The key is read BEFORE the credential lock is taken, and the file is
-/// then re-read inside it. Holding the lock across a prompt would block
-/// every other `otl` process for as long as the terminal sits there, and
-/// saving a snapshot read before the prompt would write back whatever a
-/// concurrent token refresh had already rotated.
+/// The key is read before the credential lock is taken, and the file is
+/// re-read inside it, so a prompt never holds the lock and a concurrent
+/// token refresh is not overwritten.
 fn run_set_key(mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
     let context = auth::open_store(overrides).map_err(auth::map_auth_error)?;
-    // Checked before the prompt: asking for a secret and then refusing it
-    // would be rude.
+    // Checked before the prompt, so a secret is not asked for and refused.
     auth::ensure_bindable(
         context.stored_profile().as_ref(),
         &context.profile,
@@ -259,12 +252,9 @@ fn run_set_key(mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> 
         .store
         .update(
             |file: &mut auth::credentials::CredentialFile| -> Result<(), AuthError> {
-                // Re-checked INSIDE the transaction: another process may
+                // Re-checked inside the transaction: another process may
                 // have bound this profile elsewhere while the prompt was
-                // open. Writing here would rewrite `origin` and leave that
-                // instance's OAuth session in place - and OAuth outranks an
-                // API key, so the next request would send the wrong
-                // instance's token.
+                // open, and its OAuth session would outrank this key.
                 auth::ensure_bindable(
                     file.profile(&context.profile),
                     &context.profile,
@@ -283,28 +273,19 @@ fn run_set_key(mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> 
 
 /// `otl auth info`.
 ///
-/// Reports through the SAME resolution every other command uses
-/// ([`auth::resolve_credential`]), not a second one of its own. It had one:
-/// it resolved the instance through config but the credential through a path
-/// that read `OUTLINE_API_KEY` directly, so with a profile selected
-/// `otl api` refused the global key ("OUTLINE_API_KEY_WORK is not set") while
-/// `otl auth info` sent it to the profile's instance. A report whose
-/// credential path differs from the real one is worse than no report: it
-/// tells the user their setup works.
+/// Reports through the same resolution every other command uses
+/// ([`auth::resolve_credential`]), so the report matches what a real command
+/// would send.
 fn run_info(args: &InfoArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
     let profile = auth::active_profile(overrides).map_err(auth::map_auth_error)?;
     let store = auth::credentials::CredentialStore::discover()
         .map_err(|error| auth::map_auth_error(AuthError::Store(error)))?;
     let health = report::credential_health(&store);
-    // The same resolution every other command performs, including the
-    // transport rule, so `auth info` reports the instance exactly as it
-    // would be used - a plaintext remote URL is shown as unusable here
-    // rather than quietly accepted and refused everywhere else.
+    // Includes the transport rule, so a plaintext remote URL shows as
+    // unusable here too.
     let instance = auth::resolve_instance(overrides).map_err(|error| error.to_string());
 
-    // A report must work even when nothing can be used - that is exactly
-    // when it is needed - so failures become part of the output rather
-    // than aborting it.
+    // Failures become part of the output rather than aborting it.
     let resolved = resolve_for_info(&instance, &store);
     let summary = resolved
         .as_ref()
@@ -328,10 +309,8 @@ fn run_info(args: &InfoArgs, mode: OutputMode, overrides: &Overrides) -> Result<
 
 /// Resolve the profile's credential for reporting, tolerating failure.
 ///
-/// `Ok(None)` means "no instance is configured, so nothing could be checked
-/// against one" - the report then describes the credential FILE rather than
-/// claiming a usable credential. `Err` is a resolution that was attempted and
-/// refused, which is the interesting case and is printed as such.
+/// `Ok(None)` means no instance is configured, or there is no credential
+/// anywhere. `Err` is a resolution that was attempted and refused.
 fn resolve_for_info(
     instance: &Result<auth::Instance, String>,
     store: &auth::credentials::CredentialStore,
@@ -344,25 +323,17 @@ fn resolve_for_info(
         .map_err(|error: StoreError| error.to_string())?;
     match auth::resolve_credential(instance, store, &file) {
         Ok(resolved) => Ok(Some(resolved)),
-        // "There is nothing anywhere" is not a failure of the report: it is
-        // the state the report exists to describe, and `method: none` says
-        // it better than an error would.
+        // Nothing anywhere: `method: none` says it better than an error.
         Err(AuthError::NoCredentials { .. }) => Ok(None),
         Err(AuthError::Config(ConfigError::MissingApiKey)) => Ok(None),
-        // Everything else IS worth saying: a profile whose own variable is
-        // unset while a global one is exported, an `auth = "oauth"` profile
-        // with an empty credential file, a credential bound elsewhere. Each
-        // of those has a remedy, and each is a state where the user believes
-        // they are configured. Reported, not swallowed as "none".
+        // Everything else has a remedy the user should see.
         Err(error) => Err(error.to_string()),
     }
 }
 
 /// Ask the instance who we are, unless told not to or unable to.
 ///
-/// Uses the credential [`auth::resolve_credential`] approved, by turning it
-/// into a request channel - the only thing that can be done with one. There
-/// is no path here that could assemble a different credential.
+/// Uses the credential [`auth::resolve_credential`] approved.
 fn live_identity(
     args: &InfoArgs,
     instance: &Result<auth::Instance, String>,
@@ -383,14 +354,8 @@ fn live_identity(
 
 /// Read an API key from stdin, refusing anything unusable as a header.
 ///
-/// On a terminal the key is read with ECHO DISABLED, so it never appears on
-/// screen, in a screen recording, or in the terminal's scrollback. Telling
-/// the user to pipe instead is not a substitute: a pipe puts the key in
-/// shell history or in another process's arguments, which is the same
-/// exposure in a different place.
-///
-/// When stdin is not a terminal (a pipe, a file, a test harness) there is no
-/// echo to suppress and the bytes are read directly.
+/// On a terminal the key is read with echo disabled; otherwise the bytes are
+/// read directly.
 fn read_api_key() -> Result<String, CliError> {
     let raw = if std::io::stdin().is_terminal() {
         stdio::write_diagnostic_line(KEY_PROMPT);
@@ -423,9 +388,8 @@ fn read_piped_key() -> Result<String, CliError> {
 
 /// Check a key can be used, without ever echoing it.
 ///
-/// An API key with a control character in it cannot be sent as an HTTP
-/// header at all, so rejecting it here turns a confusing request-build
-/// failure on every later command into one clear message now.
+/// A key with a control character cannot be sent as an HTTP header, so it
+/// is refused here with a clear message.
 fn validate_api_key(key: &str) -> Result<String, CliError> {
     if key.is_empty() {
         return Err(CliError::usage(anyhow!(

@@ -3,9 +3,6 @@
 //! Only formats with an unambiguous, cheaply checkable definition are
 //! enforced; every other `format` value passes through untouched, so a
 //! vendor-specific or unknown tag can never make an operation uncallable.
-//!
-//! The checks are hand-rolled on purpose: no regex engine, no extra
-//! dependency, no measurable binary-size cost.
 
 use serde_json::Value;
 

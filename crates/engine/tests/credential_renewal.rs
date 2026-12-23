@@ -1,8 +1,7 @@
 //! The renew-and-replay hook on the single request channel.
 //!
-//! The engine stays service-agnostic here: the "renewal" a test source
-//! performs is just handing back a different string. What is under test is
-//! the channel's contract - when it asks, how often, and what it replays.
+//! A test source "renews" by handing back a different string. Under test is
+//! when the channel asks, how often, and what it replays.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

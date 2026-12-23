@@ -1,17 +1,6 @@
-//! Integration: the curated commands resolve their
-//! credential through the same path as `otl api`.
-//!
-//! Before the integration they did not. `otl docs ...` and
-//! `otl collections ...` built their client from `Config::load`, which knows
-//! only about `OUTLINE_API_KEY`: a stored key was ignored, an OAuth session
-//! was ignored, and neither the transport rule nor the instance binding
-//! applied. Credential precedence asserted for one command family and not
-//! the other is worth very little, so it is asserted here for the other one.
-//!
-//! Separate binary from `auth_api_key.rs` rather than appended to it: that
-//! file answers "which of three credentials is sent", this one answers
-//! "which code path sends it", and the fixtures they need differ (a curated
-//! command needs a document-shaped response).
+//! The curated commands and `otl auth info` resolve their credential through
+//! the same path as `otl api`: precedence, transport rule and instance
+//! binding. `auth_api_key.rs` covers which credential is sent.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -51,8 +40,7 @@ fn seed(dir: &Path, base: &str, oauth: bool, stored_key: bool) {
     }
     let store = CredentialStore::at(dir.to_path_buf());
     let mut file = CredentialFile::default();
-    // Credentials are bound to the instance that issued them; without the
-    // binding they are refused outright.
+    // Unbound credentials are refused outright.
     file.profile_mut("default").origin = engine::base_url_origin(base);
     if stored_key {
         file.profile_mut("default").api_key = Some(STORED_KEY.to_string());
@@ -76,13 +64,6 @@ fn seed(dir: &Path, base: &str, oauth: bool, stored_key: bool) {
 
 // ---------------------------------------------------------------------------
 // The curated commands use the same credential path as `otl api`.
-//
-// Before the develop integration they did not: `otl docs ...` and
-// `otl collections ...` built their client from `Config::load`, which knows
-// only about `OUTLINE_API_KEY`. A stored key was ignored, an OAuth session
-// was ignored, and neither the transport rule nor the instance binding
-// applied. The precedence asserted above is worthless if it holds for one
-// command family and not the other, so it is asserted for both.
 // ---------------------------------------------------------------------------
 
 /// Run one curated command and report which bearer value arrived.
@@ -160,9 +141,7 @@ async fn a_curated_command_prefers_the_stored_key_over_the_environment() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_curated_command_warns_about_a_plaintext_environment_key() {
-    // Same notice `otl api` prints, from the same place: a user who is told
-    // about it for one command family and not the other would reasonably
-    // conclude the other one is safe.
+    // Same notice `otl api` prints.
     let (code, sent, stderr) = bearer_used_by_curated_command(false, false, true).await;
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert_eq!(sent, format!("Bearer {ENV_KEY}"), "stderr: {stderr}");
@@ -172,16 +151,8 @@ async fn a_curated_command_warns_about_a_plaintext_environment_key() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_curated_command_refuses_a_credential_from_another_instance() {
-    // The binding check has to be on this path as well: without it, pointing
-    // OUTLINE_URL at another host and running `otl docs view` would hand it
-    // this profile's session token.
-    //
-    // TWO live servers, not one plus a name that resolves nowhere. With a
-    // dead hostname the command fails either way and the assertion would
-    // hold with the check deleted - the failure would just be a DNS error
-    // instead of a refusal. The second server is what makes "nothing was
-    // sent" mean something: it is reachable, it would answer, and it must
-    // still receive no request at all.
+    // Two live servers: with a dead hostname the command would fail either
+    // way, and "nothing was sent" would prove nothing.
     let issuer = MockServer::start().await;
     let other = MockServer::start().await;
     for server in [&issuer, &other] {
@@ -204,9 +175,7 @@ async fn a_curated_command_refuses_a_credential_from_another_instance() {
             other_uri.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            // A session issued by `issuer`...
             seed(&path, &issuer_uri, true, false);
-            // ...and a command pointed at `other`.
             let output = otl(&path, &other_uri)
                 .args(["docs", "view", "doc-1"])
                 .output()
@@ -234,17 +203,10 @@ async fn a_curated_command_refuses_a_credential_from_another_instance() {
 // `otl auth info` releases its credential through the same gate as
 // everything else.
 //
-// `auth info` resolves the instance through config and the CREDENTIAL
-// through the same gate, whose environment branch reads `OUTLINE_API_KEY`
-// directly. The config gate deliberately refuses that fallback when a profile
-// is in effect - a profile scopes its key to `OUTLINE_API_KEY_<PROFILE>`,
-// because falling back to the global one sends one workspace's key to another
-// workspace's server. So on one configuration `otl api` refused and
-// `otl auth info` sent the key.
-//
-// The test is the reviewer's reproduction: same config, both commands, and
-// the assertion is on what the INSTANCE RECEIVED rather than on an exit code.
-// A refusal that still made the request would satisfy an exit-code assertion.
+// With a profile in effect, the key is scoped to `OUTLINE_API_KEY_<PROFILE>`
+// and the global `OUTLINE_API_KEY` is refused, so one workspace's key never
+// reaches another's server. The assertions are on what the instance
+// received, not only on the exit code.
 // ---------------------------------------------------------------------------
 
 /// A global key that only ever belongs to some other instance.
@@ -330,17 +292,13 @@ async fn auth_info_does_not_send_a_global_key_to_a_profiles_instance() {
         sent.is_empty(),
         "auth info made a request with no credential the gate approved: {sent:?}"
     );
-    // And it still REPORTS, rather than aborting: that is what `auth info` is
-    // for. The exit code is 0 and the report says there is no method.
+    // It still reports, rather than aborting.
     assert_eq!(code, Some(0), "stderr: {stderr}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn auth_info_says_why_the_global_key_is_not_used_and_what_to_do() {
-    // Refusing quietly would be its own bug: the user exported a key, the
-    // command reports "none", and the reason is invisible. The report has to
-    // carry the gate's own reason and the profile-scoped variable name -
-    // otherwise the fix for [N1] just moves the confusion.
+    // The report carries the gate's reason and the profile-scoped variable.
     let (code, sent, stdout) = with_global_key_only_stdout(&["auth", "info"]).await;
     assert_eq!(code, Some(0), "stdout: {stdout}");
     assert!(sent.is_empty(), "{sent:?}");

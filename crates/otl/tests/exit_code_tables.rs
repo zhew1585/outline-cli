@@ -1,33 +1,15 @@
 //! Every published exit-code table must agree with `docs/exit-codes.md`.
 //!
-//! The exit-code table is part of the CLI's public contract, and it is
-//! published in three places. `docs/exit-codes.md` carries the
-//! full detail and is the single source of truth; the other two are
-//! renderings of it, each shaped for who reads it:
-//!
-//! - `README.md` - Code and Meaning, because that is where users look first
-//!   and the Examples column would swamp the page;
-//! - `crates/otl/skill/SKILL.md` - Code and `Meaning: Agent summary`,
-//!   because an agent reading only "Generic failure" cannot act on it,
-//!   while the Examples column is far too long to put in front of a model
-//!   on every failure.
-//!
-//! Three copies of a public API drift, and the third one drifted first: the
-//! skill's table was hand-maintained and nothing compared it to anything.
-//! So this test derives both blocks from the doc and fails when either
-//! disagrees.
-//!
-//! When a story adds a new error class it registers the code in
-//! `docs/exit-codes.md`; this test then fails until both renderings are
-//! updated, which is the point. Regenerate rather than hand-edit:
+//! `docs/exit-codes.md` is the source of truth. Two blocks are derived from
+//! it: `README.md` (Code, Meaning) and `crates/otl/skill/SKILL.md` (Code,
+//! `Meaning: Agent summary`). Regenerate rather than hand-edit:
 //!
 //! ```sh
 //! UPDATE_EXIT_CODE_TABLES=1 cargo test -p outline-cli --test exit_code_tables
 //! ```
 //!
-//! Regenerating the SKILL.md block changes a document that ships inside the
-//! binary, so bump its `version:` frontmatter in the same commit - that is
-//! what `otl doctor` compares an installed copy against.
+//! SKILL.md ships inside the binary, so bump its `version:` frontmatter in the
+//! same commit: `otl doctor` compares an installed copy against it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -43,17 +25,13 @@ const UPDATE_ENV: &str = "UPDATE_EXIT_CODE_TABLES";
 
 /// A stand-in for an escaped `\|` while a row is split on its separators.
 ///
-/// A cell may legitimately contain a pipe - the skill's row for code 0
-/// names `otl ... | head` - and markdown spells that `\|`. Splitting on the
-/// raw character would cut such a cell in half, so the escape is folded out
-/// first and restored after. The sentinel is a private-use character, which
-/// cannot appear in the document (`check_skill` in build.rs refuses control
-/// characters, and nothing authors this range).
+/// A cell may contain a pipe (code 0 names `otl ... | head`), so the escape is
+/// folded out before the split and restored after. A private-use character
+/// does not appear in the document.
 const PIPE_SENTINEL: char = '\u{e000}';
 
 /// Repository root, derived from this crate's manifest directory
-/// (`<repo>/crates/otl`) so the test is independent of the working
-/// directory `cargo test` happens to use.
+/// (`<repo>/crates/otl`).
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -229,11 +207,8 @@ fn skill_exit_code_table_matches_docs() {
     }
 }
 
-/// Every code the doc registers must have an agent summary.
-///
-/// An empty one renders as the bare Meaning, which is the state the skill's
-/// table was in before this column existed: "Generic failure" tells an agent
-/// a request failed and nothing about what to do next.
+/// Every code the doc registers must have an agent summary: a bare Meaning
+/// such as "Generic failure" tells an agent nothing about what to do next.
 #[test]
 fn every_code_carries_an_agent_summary() {
     let missing: Vec<u8> = doc_rows()

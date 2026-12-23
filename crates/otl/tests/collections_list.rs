@@ -17,8 +17,7 @@ fn collection(id: &str, name: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn json_output_is_the_servers_own_rows() {
-    // No synthetic document-count field: the API has none, so a script must
-    // not be handed a value the API cannot confirm.
+    // No synthetic document-count field: the API has none.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/collections.list"))
@@ -156,10 +155,8 @@ const MAX_PAGES: usize = 100;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_listing_stopped_by_the_page_cap_does_not_exit_0() {
-    // "Auto-paginated to the end" is the promise of this command. When the
-    // CLI's own cap stops the fetch instead, the rows still go to stdout -
-    // they are real - but exit 0 would tell a script it had seen every
-    // collection.
+    // The rows still go to stdout, but exit 0 would claim every collection
+    // was seen.
     let server = MockServer::start().await;
     for page in 0..MAX_PAGES + 1 {
         Mock::given(method("POST"))
@@ -188,7 +185,6 @@ async fn a_listing_stopped_by_the_page_cap_does_not_exit_0() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The rows fetched are still valid output, and still on stdout.
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed.as_array().map(Vec::len), Some(MAX_PAGES));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -197,9 +193,7 @@ async fn a_listing_stopped_by_the_page_cap_does_not_exit_0() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_user_requested_limit_is_not_treated_as_a_failure() {
-    // The counterpart: `--limit` truncation is what the caller asked for,
-    // so it stays exit 0 with a warning. Only the CLI giving up on its own
-    // becomes exit 9.
+    // `--limit` truncation was asked for, so it is exit 0 with a warning.
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| collection(&format!("c{index}"), "Name"))
@@ -228,9 +222,8 @@ async fn a_user_requested_limit_is_not_treated_as_a_failure() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unrecognized_document_structure_does_not_become_a_count_of_zero() {
-    // `collections.documents` answering with something that is not a list of
-    // navigation nodes proves nothing about how many documents there are.
-    // Reporting `0` would claim the collection is empty.
+    // A `collections.documents` answer that is not a list of navigation
+    // nodes says nothing about how many documents there are.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/collections.list"))
@@ -247,18 +240,12 @@ async fn an_unrecognized_document_structure_does_not_become_a_count_of_zero() {
         .await;
 
     let uri = server.uri();
-    let output = blocking(move || {
-        // Table mode is the only mode that computes counts, and it needs a
-        // terminal - so this asserts the diagnostic, which is where the
-        // "unrecognized" verdict is observable from outside.
-        otl_at(&uri).args(["collections", "list"]).output().unwrap()
-    })
-    .await;
+    let output =
+        blocking(move || otl_at(&uri).args(["collections", "list"]).output().unwrap()).await;
 
     assert!(output.status.success());
-    // JSON mode (a pipe) prints the raw rows and never asks for counts, so
-    // no warning is expected here; the guard is that the command did not
-    // fail and did not invent a count.
+    // Only table mode computes counts, and it needs a terminal. Over a pipe
+    // the guard is that the command neither failed nor invented a count.
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed[0]["id"], json!("c1"));
     assert!(parsed[0].get("documents").is_none());

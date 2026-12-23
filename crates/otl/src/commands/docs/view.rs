@@ -1,8 +1,6 @@
 //! `otl docs view <id>`.
 //!
-//! The datum of this command is the document's markdown, so - unlike the
-//! list commands - a pipe gets the markdown and not JSON. The dual-state
-//! rule still holds, it is just spelled with a different default:
+//! The datum is the document's markdown, so a pipe gets markdown, not JSON:
 //!
 //! - `--json` (explicit): the raw document object, for scripts;
 //! - `--raw`, or a non-terminal stdout: the markdown, byte-for-byte - no
@@ -11,24 +9,10 @@
 //!   [`crate::pager`]), through `$PAGER` when it does not fit on one screen;
 //! - `--web`: the document's URL on stdout, and the browser opened at it.
 //!
-//! # Reading part of a document
-//!
-//! `--outline` and `--section` exist for the caller who wants to change one
-//! part of a page and would otherwise have to hold all of it. Neither saves
-//! a byte on the wire - `documents.info` returns the whole body and has no
-//! field selection, so the full text is fetched either way - and that is
-//! not what they are for. What they save is what the CALLER has to take in,
-//! which for an agent is the cost that actually binds.
-//!
-//! So the pair is deliberately asymmetric in size: `--outline` is a few
-//! dozen bytes of structure that says what is in the document and how to
-//! address it, and `--section` is the one part that answers to an address.
-//! Together they replace "read the page" with two cheap reads.
-//!
-//! `--outline` follows the ordinary dual-state rule rather than this
-//! command's markdown-first one, because its datum is structure and not
-//! markdown: a pipe gets JSON. `--section` keeps the markdown-first rule,
-//! because its datum IS markdown - and that form is the byte-exact one.
+//! `--outline` and `--section` let a caller read the structure, then one
+//! part, instead of the whole page. The full body is fetched either way.
+//! `--outline` follows the ordinary rule (a pipe gets JSON), since its datum
+//! is structure; `--section` keeps the markdown-first rule.
 
 use anyhow::anyhow;
 use clap::Args;
@@ -148,9 +132,7 @@ pub fn run(
         return print_json(&document);
     }
     let text = markdown(&document);
-    // Interactive display (control-character filtering, a trailing newline,
-    // and a pager past one screen) is for humans only: a terminal, no
-    // --raw, no --json. Everything else gets the bytes verbatim.
+    // Filtering, a trailing newline and the pager are for a terminal only.
     let interactive = mode == OutputMode::Table && !cmd.raw;
     pager::write(&text, interactive)
 }
@@ -181,12 +163,8 @@ fn print_json(document: &Value) -> Result<(), CliError> {
 
 /// Print an object this command composed.
 ///
-/// The scrubbing renderer, because these are authored objects mixing server
-/// text (heading titles, a section body) with locally computed positions.
-/// Nothing round-trips them, so the verbatim renderer's premise - that a
-/// caller diffs or replays the server's own bytes - does not apply. The
-/// caller who needs the bytes exact has the markdown form, which is
-/// verbatim, and is pointed at it in `--help`.
+/// Scrubbed, because these objects mix server text with local positions and
+/// nothing round-trips them. The markdown form is the byte-exact one.
 fn print_authored(payload: &Value) -> Result<(), CliError> {
     let rendered = render::render_json_scrubbed(payload)
         .map_err(|error| CliError::failure(anyhow!("failed to render response: {error}")))?;
@@ -223,10 +201,8 @@ fn outline_entry(heading: &Heading) -> Value {
 
 /// The human outline: the document's identity, then its heading tree.
 ///
-/// The tree goes through the shared table renderer, so a heading title is
-/// sanitized and width-bounded exactly like a title in any list. That bound
-/// can clip a long heading, which is why `--help` sends a caller who needs
-/// the exact address to the JSON form.
+/// The tree goes through the shared table renderer, so titles are
+/// sanitized and may be clipped; the JSON form has exact addresses.
 fn outline_block(document: &Value, text: &str, found: &[Heading]) -> String {
     let mut pairs: Vec<(&'static str, String)> = Vec::new();
     for (label, pointer) in [("id", "/id"), ("title", "/title")] {
@@ -304,9 +280,8 @@ fn print_section(
 
 /// The document's `revision`, or JSON null when the server did not send one.
 ///
-/// Null rather than absent, and never a locally invented number: this is
-/// the value a caller passes to `--if-revision`, so "the server did not say"
-/// has to be distinguishable from any revision at all.
+/// Never a locally invented number: this is what a caller passes to
+/// `--if-revision`.
 fn revision_value(document: &Value) -> Value {
     document
         .pointer("/revision")
@@ -316,8 +291,7 @@ fn revision_value(document: &Value) -> Value {
 
 /// Print the document's absolute URL and open a browser at it.
 ///
-/// The URL goes to stdout FIRST: if no browser can be launched the user
-/// still has the link, and a script that only wants the link gets it.
+/// The URL goes to stdout first, so the link survives a failed launch.
 fn open_in_browser(
     session: &Session,
     document: &Value,
@@ -380,8 +354,7 @@ mod tests {
         assert_eq!(revision_value(&document()), json!(12));
     }
 
-    /// The point of `--outline`: it is small enough to read instead of the
-    /// document, or it buys nothing.
+    /// `--outline` must be small enough to read instead of the document.
     #[test]
     fn the_outline_is_much_smaller_than_the_body_it_describes() {
         let mut document = document();

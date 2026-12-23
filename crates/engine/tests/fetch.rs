@@ -1,10 +1,8 @@
 //! The plain-document fetch channel (`engine::fetch`).
 //!
-//! Every case runs against a local wiremock server: no test in this file
-//! touches the real network. Real waits are kept tiny by injecting a
-//! `RetryPolicy` with millisecond backoff, exactly as the RPC channel's
-//! rate-limit tests do - the two channels must behave the same way on a
-//! 429, and these tests are what says so.
+//! Every case runs against a local wiremock server. Real waits are kept
+//! tiny by injecting a `RetryPolicy` with millisecond backoff, as the RPC
+//! channel's rate-limit tests do.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -142,7 +140,7 @@ async fn honours_retry_after_before_retrying() {
 }
 
 /// A host that never stops rate limiting exhausts the budget and produces
-/// the dedicated error (which the CLI maps to exit code 8), NOT a generic
+/// the dedicated error (which the CLI maps to exit code 8), not a generic
 /// HTTP failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn exhausted_429_retries_are_their_own_error() {
@@ -276,7 +274,7 @@ async fn rejects_unusable_urls_before_any_request() {
         "ftp://example.com/spec.json",
         "file:///etc/passwd",
         "https://user:secret@example.com/spec.json",
-        // Note: `https:///x` is NOT here - the URL parser reads the first
+        // `https:///x` is not here: the URL parser reads the first
         // path segment as the host, so it is a valid (if useless) URL.
         "https://",
     ] {
@@ -295,10 +293,8 @@ async fn rejects_unusable_urls_before_any_request() {
     }
 }
 
-/// A redirect moves the answer to another host. Whatever a caller records
-/// as "where this document came from" has to name the host that ANSWERED,
-/// not the one that pointed elsewhere - `source` is the only signal a user
-/// has about who wrote the endpoint definitions they are about to call.
+/// A redirect moves the answer to another host; the recorded origin is the
+/// host that answered.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_reported_origin_is_the_host_that_answered() {
     let target = MockServer::start().await;
@@ -341,17 +337,14 @@ async fn the_reported_origin_is_the_host_that_answered() {
     );
 }
 
-/// A `Location` carrying credentials still identifies its host. The
-/// credentials are never sent (this channel sends none), and refusing to
-/// name the host because of them would make the fetch report the
-/// REDIRECTOR as the source - a quiet lie about where a document came
-/// from.
+/// A `Location` carrying credentials still identifies its host, so the
+/// redirector is not reported as the source.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redirect_with_credentials_still_names_the_answering_host() {
     let target = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/final.json"))
-        // Asserting the credentials are NOT forwarded, while we are here.
+        // The credentials are not forwarded.
         .and(|request: &wiremock::Request| !request.headers.contains_key("authorization"))
         .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
         .mount(&target)
@@ -413,9 +406,8 @@ async fn the_reported_origin_is_the_requested_one_when_nothing_redirects() {
     );
 }
 
-/// The fetch error type is deliberately NOT `EngineError`: nothing about a
-/// document host may be reported in terms of the API the user is
-/// authenticated against.
+/// The fetch error type is not `EngineError`: a document host is not the
+/// API the user is authenticated against.
 #[tokio::test(flavor = "multi_thread")]
 async fn fetch_errors_are_not_api_errors() {
     let server = serve(ResponseTemplate::new(401)).await;

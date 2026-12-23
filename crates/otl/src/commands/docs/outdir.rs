@@ -1,15 +1,7 @@
-//! Preparing the directory `otl docs export` writes into.
-//!
-//! Two jobs, both done before a single network request so that a bad `--out`
-//! never costs one:
-//!
-//! - decide whether this directory may be exported into at all, and say
-//!   something useful when it may not;
-//! - create whatever part of the path does not exist yet, and remember WHAT
-//!   was created. That second half is not bookkeeping for its own sake: a
-//!   directory's name is an entry in its parent, so a newly created output
-//!   path leaves several directories whose entries have to be flushed for
-//!   the export to be durable.
+//! Preparing the directory `otl docs export` writes into, before any
+//! network request: decide whether it may be used, create what is missing,
+//! and remember what was created so the parents of new directories can be
+//! flushed too.
 
 use std::path::{Path, PathBuf};
 
@@ -27,22 +19,12 @@ const TEMP_HEX_DIGITS: usize = 16;
 /// and return its CANONICAL path.
 ///
 /// A directory that already holds something is refused unless `--overwrite`
-/// was given: silently mixing a new export into an old one produces a tree
-/// that matches neither.
+/// was given.
 ///
-/// The canonical path is what the rest of the export joins onto, and it is
-/// what the closing "exported N documents to ..." line names. That matters
-/// for symlinks in the path the user gave: `--out` itself may not BE a
-/// symlink (checked below), but an ancestor of it legitimately can be -
-/// `/tmp` and `/var` are symlinks on macOS, and plenty of home directories
-/// are. Those are followed, once, before anything is written, and the place
-/// they lead to is reported. What is then guaranteed for the rest of the run
-/// is the useful part: every directory created under the root is re-resolved
-/// and required to still be inside it (see [`super::dir::Dir::child`]), and
-/// every file
-/// is placed by `create_new` plus `hard_link`/`rename` rather than by
-/// opening a path (see [`target::write_atomically`]), so no link inside the
-/// tree can redirect a write out of it.
+/// `--out` itself may not be a symlink, but an ancestor may (`/tmp` on
+/// macOS); it is resolved once here. Inside the tree, directories are
+/// re-checked by [`super::dir::Dir::child`] and files are placed by
+/// [`target::write_atomically`], so no link can redirect a write out of it.
 pub(super) fn prepare_out_dir(out: &Path, overwrite: bool) -> Result<Prepared, CliError> {
     let usage = |message: String| CliError::usage(anyhow!(message));
     let mut created = Vec::new();
@@ -53,9 +35,7 @@ pub(super) fn prepare_out_dir(out: &Path, overwrite: bool) -> Result<Prepared, C
                 return Err(not_empty_error(out, &contents));
             }
         }
-        // `symlink_metadata` does not follow links, so a symlink lands here
-        // rather than in the branch above: an export must not be redirected
-        // somewhere else by a link the user may not have noticed.
+        // `symlink_metadata` does not follow links, so a symlink lands here.
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(usage(format!(
                 "{} is a symlink; point --out at a real directory",
@@ -93,22 +73,15 @@ pub(super) struct Prepared {
     /// Canonical output directory.
     pub(super) root: PathBuf,
     /// Directories that gained an entry when the output path was created,
-    /// deepest first. Each has to be flushed for the newly created
-    /// directory NAMES to survive a crash - flushing only the directory
-    /// that holds the documents would leave the directory that holds that
-    /// directory unflushed.
+    /// deepest first. Each must be flushed for the new names to survive a
+    /// crash.
     pub(super) new_entries: Vec<PathBuf>,
 }
 
 /// Create every missing component of `out`, returning the ones created.
 ///
-/// `create_dir_all` does the same thing but does not say what it made, and
-/// the export has to know: a directory it created is a new entry in the
-/// directory above, and that one needs flushing too.
-///
-/// Existing components are traversed as they are - an ancestor symlink is
-/// legitimate (`/tmp` and `/var` are symlinks on macOS) and is resolved
-/// once, here, before anything is written.
+/// Unlike `create_dir_all`, this reports what it made. Existing components,
+/// including ancestor symlinks, are traversed as they are.
 pub(super) fn create_dir_recording(out: &Path) -> Result<Vec<PathBuf>, CliError> {
     let usage = |message: String| CliError::usage(anyhow!(message));
     reject_pointless_parent_segment(out)?;
@@ -143,18 +116,9 @@ pub(super) fn create_dir_recording(out: &Path) -> Result<Vec<PathBuf>, CliError>
 
 /// Refuse a `..` that steps back out of a directory this run would create.
 ///
-/// Components are created literally, one at a time, which is what makes it
-/// possible to know afterwards which ones are new. The consequence is that
-/// `--out a/../b` with no `a` creates `a`, steps back out of it, creates
-/// `b`, and leaves an empty `a` behind for good - a backup command
-/// littering the working directory.
-///
-/// Collapsing `..` lexically instead would be WRONG: when a component is a
-/// symlink, `link/..` is the parent of the link's target, not the directory
-/// the link sits in, so the collapsed path names somewhere else entirely.
-/// Refusing is therefore the honest option, and it costs nothing real -
-/// `--out ../backup` and `--out existing/../backup` still work, because
-/// their `..` only ever follows a directory that was already there.
+/// Components are created literally, so `--out a/../b` with no `a` would
+/// leave an empty `a` behind. `..` cannot be collapsed lexically, because
+/// `link/..` is the parent of the link's target.
 fn reject_pointless_parent_segment(out: &Path) -> Result<(), CliError> {
     let mut path = PathBuf::new();
     let mut creating = false;
@@ -178,16 +142,9 @@ fn reject_pointless_parent_segment(out: &Path) -> Result<(), CliError> {
 
 /// The parent directories of newly created ones, deepest first, deduplicated.
 ///
-/// A directory's own name lives in its parent, so these are the directories
-/// whose entries changed. Deepest first so a flush happens after everything
-/// it records is already durable.
-///
-/// The empty parent needs care. `Path::new("backup").parent()` is
-/// `Some("")`, not `None` - the parent of a bare relative name is the
-/// working directory, and `""` is how `Path` spells that. Passing it on
-/// verbatim means opening `""`, which always fails, which turned a
-/// perfectly good `--out backup` into exit 9. It is mapped to `.`, which
-/// names the same directory and can actually be opened.
+/// A directory's name lives in its parent, so these are the directories
+/// whose entries changed. `Path::new("backup").parent()` is `Some("")`,
+/// which cannot be opened, so it is mapped to `.`.
 pub(super) fn parents_of(created: Vec<PathBuf>) -> Vec<PathBuf> {
     let mut parents: Vec<PathBuf> = created
         .iter()
@@ -223,12 +180,8 @@ impl Contents {
 
 /// Classify the entries of an existing output directory.
 ///
-/// Leftover temporary files are counted separately because they are the one
-/// kind of content the user cannot see: they start with a dot, so `ls` hides
-/// them, and the resulting "this directory is not empty" would be about a
-/// directory that looks empty. They can be left behind by a run whose
-/// cleanup failed (reported at the time as `stray`) or by one that was
-/// killed before its guards could run.
+/// Leftover temporary files are counted separately because they are hidden,
+/// so the directory looks empty to the user.
 fn inspect_dir(dir: &Path) -> Result<Contents, CliError> {
     let entries = std::fs::read_dir(dir).map_err(|error| {
         CliError::usage(anyhow!("cannot read {}: {}", dir.display(), error.kind()))
@@ -250,12 +203,9 @@ fn inspect_dir(dir: &Path) -> Result<Contents, CliError> {
 
 /// Whether a name is one of THIS command's temporary files.
 ///
-/// Matched exactly - prefix, sixteen lowercase hex digits, `.md` - rather
-/// than by prefix alone. The message this feeds says "an earlier export
-/// left this behind", and saying that about a file the user created and
-/// happened to name `.otl-export-notes.md` would be a confident lie. It
-/// also has to be a regular FILE: a directory by that name is not
-/// something this command ever creates.
+/// Matched exactly (prefix, sixteen hex digits, `.md`), so a user's own
+/// `.otl-export-notes.md` is not blamed on an earlier export. The caller
+/// also requires a regular file.
 fn is_our_leftover(name: &str) -> bool {
     let Some(rest) = name.strip_prefix(target::TEMP_PREFIX) else {
         return false;
@@ -268,8 +218,7 @@ fn is_our_leftover(name: &str) -> bool {
 
 /// The error for an output directory that already holds something.
 ///
-/// Two different situations, and they need different advice: content the
-/// user put there, and leftovers this command itself failed to clean up.
+/// User content and this command's own leftovers get different advice.
 fn not_empty_error(dir: &Path, contents: &Contents) -> CliError {
     if contents.others > 0 {
         return CliError::usage(anyhow!(
@@ -277,10 +226,8 @@ fn not_empty_error(dir: &Path, contents: &Contents) -> CliError {
             dir.display()
         ));
     }
-    // The names came off the filesystem, which allows any byte but NUL and
-    // `/`. `stdio` scrubs the terminal-control classes on the way out, and
-    // `text::quote` here additionally keeps each name on one line so it
-    // cannot pose as a second sentence of the message.
+    // A file name may hold any byte but NUL and `/`; quoting keeps each one
+    // on one line.
     let named: Vec<String> = contents
         .leftovers
         .iter()
@@ -314,10 +261,7 @@ mod tests {
 
     #[test]
     fn a_bare_relative_out_flushes_the_working_directory() {
-        // `Path::new("backup").parent()` is `Some("")`, not `None`. Passing
-        // that on meant opening `""`, which always fails - so `--out backup`
-        // reported exit 9 on a completely successful export while
-        // `--out ./backup`, the same directory, reported exit 0.
+        // `Path::new("backup").parent()` is `Some("")`, not `None`.
         assert_eq!(flushed(&["backup"]), vec![".".to_string()]);
     }
 
@@ -362,8 +306,7 @@ mod tests {
 
     #[test]
     fn no_flush_target_is_ever_the_empty_path() {
-        // The property behind the bug, stated directly: an empty path can
-        // never be opened, so producing one guarantees a false alarm.
+        // An empty path can never be opened.
         for created in [
             vec!["backup"],
             vec!["a", "a/b"],
@@ -381,9 +324,6 @@ mod tests {
 
     #[test]
     fn only_exact_temporary_names_count_as_our_leftovers() {
-        // The message these feed says "an earlier export left this behind".
-        // Saying that about a file the user made and happened to name
-        // `.otl-export-notes.md` would be a confident lie.
         assert!(is_our_leftover(".otl-export-0123456789abcdef.md"));
         assert!(is_our_leftover(".otl-export-ffffffffffffffff.md"));
         for name in [

@@ -3,7 +3,6 @@
 //!
 //! The schema-driven column policy has its own file, `render_schema.rs`.
 //!
-//! Per project rule, all output rendering is covered by golden files.
 //! Regenerate with: `OTL_UPDATE_GOLDEN=1 cargo test -p outline-cli --test
 //! render_golden` (then review the diff by eye before committing).
 
@@ -20,9 +19,8 @@ const NO_SCHEMA: &[FieldSpec] = &[];
 
 /// Whether golden files may be rewritten instead of asserted.
 ///
-/// Requires the exact value `1` (so `OTL_UPDATE_GOLDEN=0`, `false`, or an
-/// empty value do NOT rewrite anything), and never applies when `CI` is
-/// set: on CI a rendering regression must fail, not overwrite the evidence.
+/// Requires the exact value `1`, and never applies when `CI` is set: on CI
+/// a rendering regression must fail, not overwrite the evidence.
 fn golden_update_requested() -> bool {
     may_update_golden(
         std::env::var("OTL_UPDATE_GOLDEN").ok().as_deref(),
@@ -274,10 +272,9 @@ fn cluster_width(text: &str) -> usize {
 
 #[test]
 fn table_aligns_emoji_ligatures() {
-    // per-codepoint width sums are wrong for ligatures -
-    // skin-tone modifiers, ZWJ sequences and family emoji all render as 2
-    // columns but sum to 4-8 per codepoint. Every row's last column must
-    // still start at the same display column.
+    // Per-codepoint width sums are wrong for ligatures: skin-tone modifiers,
+    // ZWJ sequences and family emoji render as 2 columns but sum to 4-8.
+    // Every row's last column must still start at the same display column.
     let payload = json!([
         { "id": "1", "title": "\u{1f600}", "updatedAt": "2026-08-01" },
         { "id": "2", "title": "\u{1f44d}\u{1f3fd}", "updatedAt": "2026-08-02" },
@@ -383,22 +380,11 @@ fn mode_resolution_follows_flag_then_tty() {
 }
 
 // ---------------------------------------------------------------------------
-// Schema-driven column selection.
-//
-// The column set becomes a property of the OPERATION, taken from the response
-// schema compiled into the IR, instead of a property of one response body.
-// The data-driven policy above stays as the fallback for payloads no schema
-// describes, so its golden files are unchanged.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Bidi and invisible characters in cell data.
 //
-// `is_control()` does not cover the Unicode FORMAT characters, and an
-// unterminated right-to-left override does not stop at the cell boundary: it
-// reverses the visual order of the rest of the ROW. Any Outline user who can
-// name a document controls this text, and the same repository already strips
-// these characters in `config/error.rs` and `engine/sanitize.rs`.
+// `is_control()` does not cover the Unicode format characters, and an
+// unterminated right-to-left override reverses the visual order of the rest
+// of the row. Any Outline user who can name a document controls this text.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -452,7 +438,7 @@ fn invisible_characters_never_reach_stdout_from_a_cell() {
 
 #[test]
 fn legitimate_right_to_left_text_still_renders() {
-    // Stripping the FORMAT characters must not touch the letters: a Hebrew
+    // Stripping the format characters must not touch the letters: a Hebrew
     // or Arabic title is RTL because of its own characters, and the terminal
     // orders it correctly without any explicit override.
     let payload = json!([{ "id": "a1", "title": "מסמך עברית", "updatedAt": "x" }]);
@@ -475,9 +461,9 @@ fn a_cell_of_only_invisible_characters_does_not_win_a_column() {
 
 #[test]
 fn a_bidi_override_is_shown_as_tampering_rather_than_hidden() {
-    // Deliberately NOT dropped like an invisible character: a title built to
-    // reorder the row is something the reader should be able to see, so it
-    // renders as a replacement marker and keeps its column.
+    // Not dropped like an invisible character: a title built to reorder the
+    // row is something the reader should see, so it renders as a replacement
+    // marker and keeps its column.
     let payload = json!([
         { "id": "a1", "title": "\u{202e}", "urlId": "u1" },
         { "id": "b2", "title": "\u{2066}", "urlId": "u2" }
@@ -509,14 +495,9 @@ fn a_zero_width_joiner_survives_because_it_is_part_of_the_text() {
 
 #[test]
 fn json_mode_is_exempt_from_hazard_scrubbing() {
-    // A deliberate exemption, pinned so it reads as a decision rather than an
-    // `--json` is the payload, not a rendering: its
-    // contract is that `jq` consumes it and that it round-trips to what the
-    // server sent, so substituting a codepoint there would corrupt data to
-    // protect a terminal that is not the intended consumer.
-    //
-    // The trade-off is real and one-directional: the table is what a TTY gets
-    // by default, and the table IS scrubbed.
+    // `--json` is the payload, not a rendering: it must round-trip to what
+    // the server sent, so substituting a codepoint would corrupt data. The
+    // table, which a TTY gets by default, is scrubbed.
     let hostile = "invoice\u{202e}gnp.exe\u{200b}";
     let payload = json!([{ "id": "a1", "title": hostile, "updatedAt": "x" }]);
 

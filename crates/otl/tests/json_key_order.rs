@@ -1,39 +1,14 @@
-//! `--json` output preserves the server's key order (merge consequence).
+//! `--json` output preserves the server's key order.
 //!
-//! Before the spec compiler became a shared crate, `preserve_order` was a
-//! BUILD-dependency feature: the build script needed the document's own
-//! property order (the schema's statement of which response fields matter
-//! most, which the table renderer ranks columns by), and resolver 2 kept
-//! that out of the runtime, where `serde_json` sorted map keys.
+//! The spec compiler is shared by the build script and `otl spec sync`, and
+//! it needs `serde_json`'s `preserve_order` to rank response columns by
+//! declaration order. The feature therefore unifies into the runtime, so
+//! response JSON comes out in the order the server sent it.
 //!
-//! Now one crate does the parsing for both the build script and `otl spec
-//! sync`, so the feature cannot differ between them: if it did, a synced
-//! table and the built-in table would order fields differently, the column
-//! ranking would depend on where the spec came from, and `spec_parity`
-//! would fail. The feature therefore unifies into the runtime as well, and
-//! response JSON now comes out in the order the server sent it rather than
-//! sorted.
-//!
-//! # Why this is allowed on the curated commands too
-//!
-//! `otl api` output is explicitly unstable, so the change is free there.
-//! The curated commands' `--json` shape IS a semver contract, and this
-//! changes their output, so the reasoning has to be written down:
-//!
-//! - a JSON object is by definition an UNORDERED set of members (RFC 8259),
-//!   so "shape" - which fields exist, with which types - does not cover the
-//!   order they are serialized in. A consumer that depends on key order is
-//!   depending on something JSON does not promise;
-//! - the README's own statement of the contract is that `--json`
-//!   "round-trips what the server sent". Preserving the server's order is
-//!   MORE faithful to that promise than sorting was: the sorted output was
-//!   the version that failed to round-trip;
-//! - and the version is 0.x, where the README says breaking changes may
-//!   land in a minor release.
-//!
-//! So: allowed, deliberate, and asserted here for both surfaces - the
-//! unstable one and the contracted one - because a real change to a
-//! protected surface should not exist only in a review thread.
+//! That is allowed on the curated commands' `--json` contract too: a JSON
+//! object is unordered (RFC 8259), so the contracted shape never covered key
+//! order, and the README promises `--json` "round-trips what the server
+//! sent", which the server's order honours better than sorting did.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -49,7 +24,7 @@ use common::{no_cache_dir, CACHE_DIR_ENV};
 #[tokio::test(flavor = "multi_thread")]
 async fn api_json_output_keeps_the_servers_key_order() {
     let server = MockServer::start().await;
-    // Deliberately not alphabetical: "zebra" before "alpha".
+    // Not alphabetical: "zebra" before "alpha".
     Mock::given(method("POST"))
         .and(path("/api/documents.info"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -86,13 +61,12 @@ async fn api_json_output_keeps_the_servers_key_order() {
     );
 }
 
-/// The CONTRACTED surface: a curated command. Same behaviour, and the one
-/// that needed the argument above.
+/// The contracted surface: a curated command.
 #[tokio::test(flavor = "multi_thread")]
 async fn curated_json_output_keeps_the_servers_key_order() {
     let server = MockServer::start().await;
-    // Deliberately not alphabetical, and nested one level down so this also
-    // covers an object inside the payload.
+    // Not alphabetical, and nested one level down so this also covers an
+    // object inside the payload.
     Mock::given(method("POST"))
         .and(path("/api/documents.search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({

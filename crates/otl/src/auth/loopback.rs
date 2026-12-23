@@ -1,17 +1,11 @@
 //! The loopback redirect listener that catches the authorization code.
 //!
-//! Two binding strategies, because the two client-acquisition paths need
-//! different things:
+//! A pre-registered client can only use the redirect URIs registered with
+//! it, so it binds the fixed [`CALLBACK_PORTS`] in order. A client `otl`
+//! registers itself binds an ephemeral port and registers that exact URI.
 //!
-//! - A client an administrator pre-registered can only use redirect URIs
-//!   that were registered with it, so the ports are a FIXED, documented
-//!   list ([`CALLBACK_PORTS`]) tried in order.
-//! - A client `otl` registers itself can name any redirect URI, so it binds
-//!   an EPHEMERAL port first and registers that exact URI afterwards.
-//!
-//! The listener binds `127.0.0.1` literally - never `localhost`, which may
-//! resolve to `::1`, and never `0.0.0.0`, which would expose the
-//! authorization code to the local network.
+//! The listener binds `127.0.0.1` literally: `localhost` may resolve to
+//! `::1`, and `0.0.0.0` would expose the authorization code to the network.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,9 +25,8 @@ pub const CALLBACK_PATH: &str = "/callback";
 
 /// The documented fixed callback ports, tried in order.
 ///
-/// This list is a public contract: an administrator pre-registering an
-/// application must allow these four redirect URIs, so entries may be
-/// appended but never renumbered.
+/// A public contract: pre-registered applications allow these redirect URIs,
+/// so entries may be appended but never renumbered.
 pub const CALLBACK_PORTS: &[u16] = &[8586, 18586, 28586, 38586];
 
 /// How long `otl auth login` waits for the browser to come back.
@@ -44,33 +37,21 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Total time one connection gets to deliver its whole request line.
 ///
-/// A TOTAL budget, not a per-read timeout, and the difference is the whole
-/// point: a socket read timeout only fires when a peer sends NOTHING, so a
-/// peer sending one byte every second keeps every read succeeding and holds
-/// its handler for as long as it likes - about two and a half hours at the
-/// 8 KiB line cap. Budgeting the request line as a whole bounds that at
-/// this value no matter how the bytes are paced.
-///
-/// A browser that has opened a connection sends its request line in the
-/// same breath, so 2s is enormous for the legitimate case.
+/// A total budget, not a per-read timeout: a peer drip-feeding one byte at a
+/// time never trips a per-read timeout and would hold its handler for hours.
 const REQUEST_BUDGET: Duration = Duration::from_secs(2);
 
 /// Total request-line budget for a connection served while at capacity.
 ///
-/// Deliberately tiny. On loopback a real callback's bytes are already in
-/// the socket buffer by the time the connection is accepted, so this is
-/// thousands of times more than it needs, while a peer trying to occupy the
-/// accept loop gets almost nothing for each connection it opens.
+/// Tiny: on loopback a real callback's bytes are already buffered when the
+/// connection is accepted.
 const SATURATED_REQUEST_BUDGET: Duration = Duration::from_millis(50);
 
 /// Most connections served on their own thread at once.
 ///
-/// A ceiling on THREADS, not on connections: nothing is ever dropped
-/// unread. Beyond this the connection is served inline on the accept loop
-/// with [`SATURATED_REQUEST_BUDGET`] instead, because a dropped connection
-/// may BE the callback - a browser does not retry a top-level navigation
-/// that was accepted and then closed without an answer, and even if it did,
-/// a saturated listener would drop the retry too.
+/// A ceiling on threads, not connections: beyond it a connection is served
+/// inline with [`SATURATED_REQUEST_BUDGET`], because a dropped connection
+/// may be the callback and a browser does not retry it.
 const MAX_LIVE_HANDLERS: usize = 64;
 
 /// Every redirect URI an administrator must allow when pre-registering an
@@ -154,34 +135,14 @@ impl CallbackServer {
 
     /// Wait for the redirect and return its authorization code.
     ///
-    /// `state` is compared before the code is even read out of the query:
-    /// a redirect that did not come from this login attempt must not have
-    /// its code exchanged, whatever else it carries.
+    /// `state` is compared before the code is read out of the query, so a
+    /// redirect from another login attempt never has its code exchanged.
     ///
-    /// **Each connection is served on its own thread.** Reading a request
-    /// serially was the flaw: a peer that completes a TCP handshake and
-    /// then sends nothing holds the single reader for its whole read
-    /// window, and the browser's redirect waits behind it in the accept
-    /// queue. At the previous 10s window, 24 silent connections were enough
-    /// to consume a 240s login - and no privilege is needed, since
-    /// 127.0.0.1 accepts connections from every user on the machine.
-    /// Ordinary browsers cause a milder version of the same thing with
-    /// prefetch and keep-alive connections that go quiet.
-    ///
-    /// Concurrency removes the head-of-line blocking outright: a stalled
-    /// connection occupies one short-lived thread and nothing else, and the
-    /// real redirect is handled the moment it arrives.
-    ///
-    /// Two further rules keep that true: a per-READ timeout would let a
-    /// peer drip-feed bytes and hold a handler indefinitely, so the
-    /// request line is budgeted as a whole ([`REQUEST_BUDGET`]); and when
-    /// the pool is full, connections are served inline rather than dropped
-    /// unread ([`CallbackServer::serve`]), because the connection over the
-    /// limit can be the callback.
-    ///
-    /// What holds now: a flood can delay the callback, bounded by the
-    /// kernel's listen backlog times [`SATURATED_REQUEST_BUDGET`], but it
-    /// cannot make the callback go unread.
+    /// Each connection is served on its own thread, so a silent peer (any
+    /// local user can connect to 127.0.0.1) cannot hold up the real
+    /// redirect. A flood can delay the callback, bounded by the listen
+    /// backlog times [`SATURATED_REQUEST_BUDGET`], but cannot make it go
+    /// unread.
     pub fn wait_for_code(&self, state: &str, timeout: Duration) -> Result<String, OAuthError> {
         let deadline = Instant::now() + timeout;
         let (sender, outcomes) = mpsc::channel();
@@ -203,16 +164,9 @@ impl CallbackServer {
 
     /// Serve one connection, on a worker thread if there is room.
     ///
-    /// **Nothing is ever dropped unread.** At capacity - or if a thread
-    /// cannot be spawned - the connection is served INLINE with the much
-    /// smaller [`SATURATED_REQUEST_BUDGET`]. That keeps three properties at
-    /// once: threads stay bounded, the accept loop keeps draining, and a
-    /// callback is always read.
-    ///
-    /// The worst a flood can do is delay the callback by the number of
-    /// connections queued ahead of it times that small budget, bounded in
-    /// turn by the kernel's listen backlog. It cannot make the callback
-    /// disappear, which is what dropping did.
+    /// Nothing is dropped unread: at capacity, or if a thread cannot be
+    /// spawned, the connection is served inline with the smaller
+    /// [`SATURATED_REQUEST_BUDGET`].
     fn serve(
         &self,
         stream: TcpStream,
@@ -270,8 +224,7 @@ impl CallbackServer {
     fn accept_now(&self) -> Result<Option<TcpStream>, OAuthError> {
         match self.listener.accept() {
             Ok((stream, _)) => {
-                // Blocking from here on; how long is decided per read by
-                // the request-line budget, not by one fixed timeout.
+                // Blocking from here on; the request-line budget bounds reads.
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_write_timeout(Some(REQUEST_BUDGET));
                 Ok(Some(stream))
@@ -351,10 +304,7 @@ mod tests {
 
     /// Wait for the handler count to reach `want`, up to `budget`.
     ///
-    /// Polled rather than slept: what these tests assert is that the count
-    /// DOES reach a value, and a fixed sleep turns that into an assertion
-    /// about machine speed - which is how timing tests become flaky on a
-    /// loaded CI box.
+    /// Polled rather than slept, so the tests do not depend on machine speed.
     fn await_handlers(server: &CallbackServer, want: usize, budget: Duration) -> usize {
         let deadline = Instant::now() + budget;
         loop {
@@ -368,10 +318,6 @@ mod tests {
 
     /// A peer that holds a connection open forever, drip-feeding bytes so
     /// the socket never goes idle but the request line never completes.
-    ///
-    /// This is the shape that matters: a per-READ timeout never fires
-    /// against it, because every read returns data. Only a total budget for
-    /// the whole request line can end it.
     fn trickle(port: u16, stop: &Arc<std::sync::atomic::AtomicBool>) -> Option<TcpStream> {
         use std::io::Write as _;
 
@@ -406,14 +352,7 @@ mod tests {
 
     #[test]
     fn a_saturating_flood_of_trickling_peers_cannot_block_the_redirect() {
-        // Over the handler cap a connection would be dropped UNREAD, and
-        // the real callback can be the connection over the cap. Combined
-        // with a per-read (rather than total) timeout, a byte-trickling
-        // peer would hold a slot indefinitely, so the cap would never free.
-        //
-        // More peers than MAX_LIVE_HANDLERS on purpose: the previous test
-        // used 8, which by construction never reached the cap branch at
-        // all, and so could not observe this.
+        // More peers than MAX_LIVE_HANDLERS, so the over-cap path runs.
         use std::sync::atomic::AtomicBool;
 
         let server = CallbackServer::bind_ephemeral().expect("loopback bind");
@@ -448,16 +387,8 @@ mod tests {
 
     #[test]
     fn one_peer_cannot_hold_a_handler_slot_beyond_the_request_budget() {
-        // The other half of [N1]: `READ_TIMEOUT` was a per-read timeout, so
-        // a peer sending one byte every second kept every read succeeding
-        // and held its handler for as long as it liked - about two and a
-        // half hours at the 8 KiB line cap. A request line needs a TOTAL
-        // budget.
-        //
-        // The accept loop has to be RUNNING for this to mean anything: a
-        // first version of this test checked the handler count without ever
-        // calling `wait_for_code`, so nothing was ever accepted and the
-        // assertion passed against the bug it was meant to catch.
+        // The accept loop has to be running, or nothing is ever accepted
+        // and the assertion is vacuous.
         use std::sync::atomic::AtomicBool;
 
         let server = CallbackServer::bind_ephemeral().expect("loopback bind");
@@ -478,9 +409,8 @@ mod tests {
                  prove nothing"
             );
 
-            // The handler must give up on it despite bytes still arriving
-            // every 250ms. Generous budget: what is asserted is that the
-            // slot is released at all, not how fast.
+            // The handler must give up despite bytes still arriving. The
+            // budget is generous: only the release itself is asserted.
             assert_eq!(
                 await_handlers(&server, 0, REQUEST_BUDGET * 3),
                 0,
@@ -495,13 +425,7 @@ mod tests {
 
     #[test]
     fn stalled_connections_cannot_starve_the_real_redirect() {
-        // With a serial reader, a peer that completes a handshake and then
-        // sends NOTHING would hold the single reader for its whole read
-        // window; the browser's redirect would wait behind it. At a 10s
-        // window, 24 silent connections would consume a 240s login - from
-        // any unprivileged local process, since 127.0.0.1 accepts from
-        // every user on the machine. This asserts the redirect is served
-        // promptly despite the stalled peers.
+        // Silent peers must not hold up the redirect behind them.
         use std::io::Write as _;
         use std::net::TcpStream;
 
@@ -527,10 +451,8 @@ mod tests {
             }
         });
 
-        // The proof is arithmetic, not wall-clock: serving these serially
-        // would cost stalled x REQUEST_BUDGET, which must exceed the budget
-        // below - so succeeding at all means the redirect was served
-        // concurrently rather than behind them.
+        // Serving the stalled peers serially would exceed this budget, so
+        // success means the redirect was served concurrently.
         let budget = Duration::from_secs(6);
         assert!(
             REQUEST_BUDGET * stalled.len() as u32 > budget,
@@ -545,9 +467,8 @@ mod tests {
 
     #[test]
     fn a_stalled_connection_cannot_outlive_the_announced_timeout() {
-        // Each connection's read timeout is clamped to the time remaining,
-        // so the announced timeout is the real bound: a peer that keeps
-        // connections ready cannot stretch a login.
+        // The announced timeout is the real bound: a peer cannot stretch a
+        // login.
         use std::net::TcpStream;
 
         let server = CallbackServer::bind_ephemeral().expect("loopback bind");
@@ -567,8 +488,7 @@ mod tests {
             matches!(error, OAuthError::CallbackTimeout { .. }),
             "expected a timeout, got {error:?}"
         );
-        // Generous, but well below a flat per-connection timeout: the
-        // point is that one silent peer cannot add seconds to the wait.
+        // One silent peer must not add seconds to the wait.
         assert!(
             elapsed < budget + REQUEST_BUDGET,
             "a stalled connection extended the wait to {elapsed:?}, well past \
@@ -587,7 +507,7 @@ mod tests {
         let server = CallbackServer::bind_ephemeral().expect("loopback bind");
         let port = port_of(server.redirect_uri()).expect("a bound port");
 
-        // More stray connections than the OLD budget allowed in total.
+        // Many stray connections first.
         std::thread::spawn(move || {
             for _ in 0..80 {
                 if let Ok(stream) = TcpStream::connect((CALLBACK_HOST, port)) {
@@ -614,11 +534,8 @@ mod tests {
 
     #[test]
     fn valid_non_callback_requests_do_not_consume_the_login() {
-        // The specific case a fixed connection budget got wrong: these are
-        // well-formed GETs that simply are not the callback (a browser
-        // sends them, and so can any local process). They must be answered
-        // and ignored without ever ending the wait early - only the
-        // deadline may do that.
+        // Well-formed GETs that are not the callback must be answered and
+        // ignored; only the deadline may end the wait.
         use std::io::{Read as _, Write as _};
         use std::net::TcpStream;
 
@@ -658,9 +575,7 @@ mod tests {
 
     #[test]
     fn the_wait_is_bounded_by_the_deadline_alone() {
-        // There is no connection budget left to exhaust: the loop ends when
-        // the deadline passes, and the mandatory pause after every
-        // unproductive connection is what bounds the iteration count.
+        // The loop ends when the deadline passes, and nothing else.
         let server = CallbackServer::bind_ephemeral().expect("loopback bind");
         let budget = Duration::from_millis(200);
         let started = Instant::now();

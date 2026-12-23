@@ -1,16 +1,8 @@
 //! Dynamic client registration (RFC 7591) and its removal (RFC 7592).
 //!
-//! Preferred over asking the user to find an administrator: a self-hosted
-//! Outline with the MCP preference on lets `otl` register itself as a
-//! public client and be usable immediately.
-//!
-//! The critical part is the CLEANUP contract. A dynamically registered
-//! client cannot be deleted from the Outline admin UI - the only way to
-//! remove it is RFC 7592 with the `registration_access_token` the
-//! registration response carried. That token is therefore persisted with
-//! the registration (in the credential file, since it is a credential),
-//! and `otl auth logout --purge` uses it. Losing it means leaving an
-//! orphan client on the server permanently.
+//! A dynamic client cannot be deleted from the Outline admin UI; the only
+//! way is RFC 7592 with the `registration_access_token`, so that token is
+//! persisted in the credential file and `otl auth logout --purge` uses it.
 
 use serde_json::{json, Value};
 
@@ -24,12 +16,8 @@ use crate::auth::transport;
 /// Client name shown on the consent screen and in the admin UI.
 pub const CLIENT_NAME: &str = "outline-cli (otl)";
 
-/// Homepage advertised with the registration, so an administrator looking
-/// at the client list can tell what it is.
-///
-/// This is sent to the instance as the RFC 7591 `client_uri` and shown in
-/// Settings -> Applications, so pointing it at the wrong repository is
-/// user-visible and stays visible until the client is deleted.
+/// Homepage advertised as the RFC 7591 `client_uri`, shown to
+/// administrators in Settings -> Applications.
 pub const CLIENT_URI: &str = "https://github.com/zhew1585/outline-cli";
 
 /// Token endpoint auth method for a public client: none.
@@ -37,9 +25,7 @@ const AUTH_METHOD_NONE: &str = "none";
 
 /// Register `otl` as a public client with the exact redirect URI given.
 ///
-/// The redirect URI must already be bound: registering a port that is then
-/// taken by something else would produce a client that can never complete
-/// a login.
+/// The redirect URI must already be bound, since the client is pinned to it.
 pub fn register(
     http: &Client,
     registration_endpoint: &str,
@@ -73,8 +59,8 @@ fn build(
     Ok(ClientRegistration {
         client_id: endpoint::require_str(response, "client_id", call)?,
         client_secret: endpoint::optional_str(response, "client_secret"),
-        // Not required by the RFC, but without it the client can never be
-        // deleted; its absence is worth surfacing rather than hiding.
+        // Optional in the RFC, but without it the client can never be
+        // deleted.
         registration_access_token: endpoint::optional_str(response, "registration_access_token"),
         registration_client_uri: same_origin_uri(
             endpoint::optional_str(response, "registration_client_uri"),
@@ -86,11 +72,8 @@ fn build(
     })
 }
 
-/// Require the management URI to stay on the instance's own origin.
-///
-/// It is stored and later used with a bearer credential attached, so a
-/// response that pointed it elsewhere would be a way to harvest the
-/// registration access token.
+/// Require the management URI to stay on the instance's own origin, since
+/// it later receives the registration access token as a bearer credential.
 fn same_origin_uri(uri: Option<String>, origin: &str) -> Result<Option<String>, OAuthError> {
     match uri {
         Some(uri) if endpoint::origin_of(&uri) != origin => Err(OAuthError::ForeignEndpoint {
@@ -103,9 +86,9 @@ fn same_origin_uri(uri: Option<String>, origin: &str) -> Result<Option<String>, 
 
 /// Delete a dynamic registration from the server (RFC 7592).
 ///
-/// Returns `Ok(false)` when the registration cannot be deleted because the
-/// server never issued the credentials for it - the caller then reports
-/// that the client will linger, instead of pretending it is gone.
+/// Returns `Ok(false)` when the server never issued the management
+/// credentials, so the registration cannot be deleted. A 404 counts as
+/// deleted.
 pub fn delete(http: &Client, registration: &ClientRegistration) -> Result<bool, OAuthError> {
     let (Some(uri), Some(token)) = (
         registration.registration_client_uri.as_deref(),
@@ -113,9 +96,8 @@ pub fn delete(http: &Client, registration: &ClientRegistration) -> Result<bool, 
     ) else {
         return Ok(false);
     };
-    // Re-validated at USE time, not trusted because a past registration
-    // response contained it: this request carries the management token as a
-    // bearer credential, and the URI comes off disk.
+    // Re-validated at use time: the URI comes off disk and receives the
+    // management token.
     transport::require_secure(uri, "the stored client management URI")?;
     if let Some(origin) = registration.origin.as_deref() {
         if endpoint::origin_of(uri) != origin {
@@ -132,8 +114,7 @@ pub fn delete(http: &Client, registration: &ClientRegistration) -> Result<bool, 
     };
     match endpoint::delete_authorized(http, call, token) {
         Ok(()) => Ok(true),
-        // Already gone on the server: the goal is met either way, and
-        // failing here would leave the local record behind for no reason.
+        // Already gone on the server.
         Err(error) if error.is_not_found() => Ok(true),
         Err(error) => Err(error),
     }
@@ -158,9 +139,6 @@ mod tests {
 
     #[test]
     fn the_advertised_client_uri_names_this_project() {
-        // Sent as RFC 7591 `client_uri` and displayed in the instance's
-        // Settings -> Applications list, so a broken edit here is visible
-        // to every administrator of every instance otl registers with.
         let uri = reqwest::Url::parse(CLIENT_URI).expect("client_uri must be a valid URL");
         assert_eq!(uri.scheme(), "https");
         assert_eq!(uri.host_str(), Some("github.com"));

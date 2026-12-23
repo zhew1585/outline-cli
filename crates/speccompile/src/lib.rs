@@ -1,33 +1,13 @@
 //! Compile an OpenAPI document into a flat, versioned RPC IR.
 //!
-//! The output is a plain data table: one [`CompiledOp`] per operation,
-//! carrying its request path and the scalar parameters of its JSON body.
-//! There is no per-endpoint code generation.
+//! The output is a data table: one [`CompiledOp`] per operation. A build
+//! script renders it into the binary, and `spec sync` compiles fetched
+//! documents at run time. The IR types mirror `engine::ir` without depending
+//! on it; the `otl` crate converts between them.
 //!
-//! Two callers share this crate:
-//!
-//! - a build script, which renders the table as Rust source compiled into
-//!   the binary (the built-in IR);
-//! - `spec sync` at run time, which compiles a freshly fetched document
-//!   and caches the result.
-//!
-//! Both therefore agree by construction. A parity test asserts that
-//! build-time and run-time compilation of the same document produce
-//! identical tables.
-//!
-//! The IR types here MIRROR `engine::ir` without depending on it. The
-//! mapping between the two is a single exhaustive conversion in the `otl`
-//! crate.
-//!
-//! # Untrusted input
-//!
-//! A document fetched over the network reaches [`compile_json`] before
-//! anything else looks at it, so this crate treats its input as hostile:
-//! every failure is a typed error rather than a panic, recursion is
-//! depth-bounded, and every compiled operation name and path is checked
-//! against [`is_safe_op_name`]/[`is_safe_path`] - a path that could turn
-//! `base_url + path` into a request to a different host would otherwise
-//! leak the caller's bearer token.
+//! Input is untrusted: every failure is a typed error, recursion is bounded,
+//! and every name and path is checked by [`is_safe_op_name`]/[`is_safe_path`]
+//! so `base_url + path` cannot send the bearer token to another host.
 
 #![forbid(unsafe_code)]
 
@@ -40,7 +20,10 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use document::MAX_PARSED_BYTES;
-pub use rules::{is_safe_op_name, is_safe_path, MAX_OP_NAME_BYTES, MAX_PATH_BYTES};
+pub use rules::{
+    is_bounded_preorder, is_safe_op_name, is_safe_path, FieldNesting, MAX_OP_NAME_BYTES,
+    MAX_PATH_BYTES,
+};
 pub use schema::MAX_SCHEMA_DEPTH;
 pub use text::{
     is_display_safe, MAX_CONTENT_TYPE_BYTES, MAX_ENUM_VALUES, MAX_ENUM_VALUE_BYTES,
@@ -128,20 +111,9 @@ pub struct CompiledField {
     pub depth: u8,
     /// Shape of a complex response field. Scalars use [`FieldContainer::None`].
     pub container: FieldContainer,
-    /// Whether SOME of this field's properties are missing from the list
-    /// although the schema declares them.
-    ///
-    /// Some, not all: `allOf: [$ref Self, {props}]` - a recursive model
-    /// with extra fields - lists the extra fields and omits the recursive
-    /// ones, so this flag can sit on a field that has children of its own.
-    ///
-    /// Two schemas produce it, and a caller needs neither distinguished nor
-    /// hidden: a model that repeats one already open on this branch (a
-    /// recursive model, whose expansion has no end), and a container that
-    /// sits at the depth limit. Without this flag such a field is
-    /// indistinguishable from an object that genuinely has no properties -
-    /// which would tell an agent that a path it can legitimately use does
-    /// not exist.
+    /// Whether some declared properties of this field are missing from the
+    /// list: a recursive model, or a container at the depth limit. The field
+    /// may still have children of its own (`allOf: [$ref Self, {props}]`).
     pub children_omitted: bool,
 }
 
@@ -179,12 +151,8 @@ pub struct CompiledOp {
     /// source schema declares them. Empty when the document describes no
     /// response shape.
     pub response_fields: Vec<CompiledField>,
-    /// Whether the document marks the operation `deprecated`.
-    ///
-    /// Not carried into the runtime IR (a new bit would change its schema
-    /// version and invalidate every user's cache); `otl doctor`, the one
-    /// consumer that needs the flag, compiles the fetched document itself
-    /// and can read it from there.
+    /// Whether the document marks the operation `deprecated`. Not carried
+    /// into the runtime IR; `otl doctor` reads it from its own compile.
     pub deprecated: bool,
 }
 
@@ -325,11 +293,9 @@ pub enum CompileError {
 
 /// Compile a JSON OpenAPI document.
 ///
-/// The input is treated as untrusted throughout, starting with the parse:
-/// only the parts this compiler reads are materialized, and they are
-/// charged against a budget as they are built (see [`document`]). There is
-/// no entry point that takes an already-parsed `serde_json::Value`, which
-/// would bypass that limit.
+/// Only the parts this compiler reads are materialized, charged against a
+/// budget as they are built. There is deliberately no entry point taking a
+/// parsed `serde_json::Value`, which would bypass that budget.
 pub fn compile_json(raw: &str, options: &CompileOptions) -> Result<CompiledSpec, CompileError> {
     let document = document::parse(raw, MAX_PARSED_BYTES)?;
     compile(&document, options)
@@ -433,12 +399,8 @@ fn request_body<'a>(
 }
 
 /// One-line summary: the document `summary`, falling back to the first
-/// line of `description`. Empty if neither exists.
-///
-/// The result is SANITIZED, not validated: control characters (terminal
-/// escapes, row-forging tabs and newlines, bidi overrides) are dropped and
-/// the length is capped. Nothing dispatches on a summary, so dropping
-/// characters cannot change behaviour.
+/// line of `description`. Empty if neither exists. Control characters are
+/// dropped and the length capped, since nothing dispatches on a summary.
 fn extract_summary(post: &Value) -> String {
     let raw = post
         .get("summary")
@@ -450,12 +412,8 @@ fn extract_summary(post: &Value) -> String {
     text::sanitize_display(first_line)
 }
 
-/// Whether the document marks this operation `deprecated`.
-///
-/// Strictly the JSON boolean `true`: OpenAPI defines the field as a
-/// boolean, and treating any truthy-looking value (`"false"`, `0`, `{}`) as
-/// deprecation would let a document deprecate an operation by accident. A
-/// missing field means "not deprecated", which is the OpenAPI default.
+/// Whether the document marks this operation `deprecated`: strictly the
+/// JSON boolean `true`, not a truthy-looking value.
 fn is_deprecated(post: &Value) -> bool {
     post.get("deprecated") == Some(&Value::Bool(true))
 }
@@ -488,10 +446,7 @@ mod tests {
         assert_eq!(op.summary, "Info about a thing");
         assert_eq!(op.content_type, JSON_CONTENT_TYPE);
         assert_eq!(op.body_mode, BodyKind::KeyValue);
-        // DECLARATION order, not alphabetical: `preserve_order` is on,
-        // because the document's own ordering is what a renderer ranks
-        // columns by. (`id` is declared first here even though `count`
-        // sorts before it.)
+        // Declaration order, not alphabetical (`preserve_order` is on).
         assert_eq!(op.params.len(), 2);
         assert_eq!(op.params[0].name, "id");
         assert_eq!(op.params[0].ty, ScalarKind::String);
@@ -501,9 +456,7 @@ mod tests {
         assert!(!op.params[1].required);
     }
 
-    /// The `deprecated` flag is read per operation, strictly as the JSON
-    /// boolean `true`. `otl doctor` reports it, so a document must not be
-    /// able to deprecate an operation with a truthy-looking value.
+    /// The `deprecated` flag is read strictly as the JSON boolean `true`.
     #[test]
     fn reads_the_deprecated_flag_of_an_operation() {
         let raw = doc(r#"{"/things.old":{"post":{"deprecated":true}},
@@ -537,11 +490,8 @@ mod tests {
         );
     }
 
-    /// A document path without a leading slash gets swallowed by the
-    /// prefix: `documents.delete` becomes `/apidocuments.delete`, which
-    /// passes every character rule while dispatching to an endpoint nobody
-    /// named. The compiler must establish the name/path binding itself, not
-    /// leave it to whoever consumes the table.
+    /// Without a leading slash the prefix swallows the path:
+    /// `documents.delete` would become `/apidocuments.delete`.
     #[test]
     fn rejects_a_document_path_without_a_leading_slash() {
         let raw = doc(r#"{"documents.delete":{"post":{}}}"#);
@@ -654,9 +604,7 @@ mod tests {
     }
 
     /// A summary is display-only, so hostile characters are dropped rather
-    /// than making the whole document unusable - but they must be gone
-    /// before the string reaches the IR, because `api list` prints it
-    /// verbatim in a line-oriented format.
+    /// than rejecting the document.
     #[test]
     fn a_hostile_summary_is_sanitized_not_propagated() {
         let raw = doc(r#"{"/things.info":{"post":{"summary":
@@ -683,9 +631,8 @@ mod tests {
         assert_eq!(compiled.ops[0].summary.chars().count(), MAX_SUMMARY_CHARS);
     }
 
-    /// Text with meaning cannot be silently rewritten (it is matched
-    /// against user input or sent on the wire), so a document that puts
-    /// terminal control sequences there is rejected whole.
+    /// Text with meaning cannot be silently rewritten, so a document that
+    /// puts control sequences there is rejected whole.
     #[test]
     fn hostile_text_with_meaning_is_rejected() {
         let cases = [

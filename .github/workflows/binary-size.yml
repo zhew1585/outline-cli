@@ -1,37 +1,24 @@
 # Pre-merge binary size feedback.
 #
-# This workflow is NOT what gates the release - a workflow triggered by the
-# same tag runs in parallel with the release and could only turn itself red.
-# The blocking gate is a step inside dist's own `build-local-artifacts` job,
-# injected via .github/build-setup/release-build-setup.yml, whose failure
-# skips `host` and therefore `announce`. See that file for the chain.
+# This workflow does not gate the release: one triggered by the same tag runs
+# in parallel and could only turn itself red. The release gate is a step in
+# dist's `build-local-artifacts` job, injected via
+# .github/build-setup/release-build-setup.yml. This one catches a regression
+# in the pull request that causes it, with the same script and budgets.
 #
-# What this one is for: catching a size regression in the pull request that
-# causes it rather than at tag time. Same script, same budgets, so the two
-# can never disagree.
+# Every shipped triple is measured; x86_64-apple-darwin is a cross-build from
+# the arm64 runner. The musl leg runs on ubuntu-22.04, the runner the
+# generated release.yml builds it on: aws-lc-sys compiles C, so the size
+# moves with the runner's gcc. It also proves the static build still links.
 #
-# Every shipped triple is measured. x86_64-apple-darwin is a cross-build
-# from the arm64 runner - it was previously left out only because it happened
-# to be measurable on a developer's machine, which is not a reason for CI to
-# skip a target we publish.
+# Phone-home policy: only standard actions, pinned to full commit SHAs.
+#
+# dtolnay/rust-toolchain pinned to a SHA needs `with: toolchain: stable`.
 #
 # The two Apple legs run on `homemac`, the maintainer's self-hosted arm64
-# Mac, and a pull request from a fork keeps the hosted runner; ci.yml's
-# header explains why and where the security boundary is. Their Xcode can
-# differ from the release runner's, which the Apple budgets absorb: the
-# tighter one has ~334 KB of headroom.
-#
-# The musl leg runs on ubuntu-22.04, the runner the generated release.yml
-# builds it on, not ubuntu-latest: aws-lc-sys compiles C, so the size moves
-# with the runner's gcc, and this target has only ~34 KB of headroom under
-# the 5 MB promise. It doubles as a pre-merge proof that the static build
-# still links.
-#
-# Phone-home policy: only standard actions, all pinned to full commit
-# SHAs, matching ci.yml.
-#
-# NOTE on dtolnay/rust-toolchain: when pinned to a SHA the toolchain is no
-# longer carried by the ref, so `with: toolchain: stable` is mandatory.
+# Mac; a pull request from a fork keeps the hosted runner (see ci.yml's
+# header). Its Xcode can differ from the release runner's, which the Apple
+# budgets absorb.
 name: Binary size
 
 on:
@@ -49,11 +36,8 @@ env:
 
 jobs:
   binary-size:
-    # Each runner names the triple it publishes explicitly rather than
-    # relying on the host default, because dist always passes `--target` and
-    # a target-less build lands in a different directory with a different
-    # cargo fingerprint. Naming it keeps what a pull request measures
-    # identical to what the release measures.
+    # Name the triple explicitly: dist always passes `--target`, and a
+    # target-less build lands in a different directory and fingerprint.
     name: binary size (${{ matrix.target }})
     strategy:
       fail-fast: false

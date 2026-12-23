@@ -20,10 +20,6 @@
 //! - [`client_acquisition`]: which OAuth client a login speaks as.
 //! - [`login`], [`logout`], [`logout_remote`], [`report`]: what the
 //!   `otl auth` subcommands do.
-//!
-//! The profile helper here is deliberately minimal (an environment variable
-//! and a default): the full configuration and profile system lives
-//! elsewhere, and this module only needs a name to file credentials under.
 
 pub mod callback_request;
 pub mod client_acquisition;
@@ -62,9 +58,6 @@ use crate::errors::map_engine_error;
 use crate::exit::{CliError, ExitCode};
 
 /// Operation name used to identify the authenticated user.
-///
-/// Goes through the ordinary request channel like any other call; there is
-/// no bespoke HTTP for it.
 pub const IDENTITY_OPERATION: &str = "auth.info";
 
 /// Anything that can go wrong before a request is even attempted.
@@ -99,11 +92,8 @@ pub enum AuthError {
 
 /// The instance a command is pointed at, resolved through the config layer.
 ///
-/// Wraps [`Settings`] rather than re-deriving anything: `--profile`,
-/// `--url`, `--config`, `OUTLINE_PROFILE`, `OUTLINE_URL` and the user config
-/// file are all config's business, and `auth` reading the environment on its
-/// own is how the two would come to disagree about which instance is in
-/// play.
+/// Wraps [`Settings`] so `auth` and config cannot disagree about which
+/// instance is in play.
 pub struct Instance {
     settings: Settings,
     env: EnvLayer,
@@ -141,11 +131,6 @@ impl Instance {
 }
 
 /// Resolve which instance is in play, and refuse it if it is not usable.
-///
-/// The transport rule is applied HERE, at the one place every command's
-/// instance is resolved, and not in `auth login` alone: the engine is
-/// generic and accepts plain `http` on purpose, so the policy that a
-/// credential may not travel in the clear has to live at this boundary.
 pub fn resolve_instance(overrides: &Overrides) -> Result<Instance, AuthError> {
     let env = EnvLayer::from_process();
     let loaded = config::load_file(overrides, &env)?;
@@ -158,14 +143,8 @@ pub fn resolve_instance(overrides: &Overrides) -> Result<Instance, AuthError> {
     })
 }
 
-/// The profile whose credentials a command should act on, WITHOUT resolving
+/// The profile whose credentials a command should act on, without resolving
 /// an instance.
-///
-/// `otl auth logout` needs exactly this and nothing else: every URL it
-/// contacts comes out of the credential file, so demanding a usable
-/// `OUTLINE_URL` would make cleanup impossible in the states that most need
-/// it. Profile selection comes from config's own resolver so the two cannot
-/// disagree about which profile is active.
 pub fn active_profile(overrides: &Overrides) -> Result<String, AuthError> {
     let env = EnvLayer::from_process();
     let loaded = config::load_file(overrides, &env)?;
@@ -176,21 +155,14 @@ pub fn active_profile(overrides: &Overrides) -> Result<String, AuthError> {
 /// The origin stored credentials are bound to for a given instance URL,
 /// after the shape and transport rules have both passed.
 ///
-/// Origin, not the whole URL: a bearer credential is scoped to a host, and
-/// a differing path (a trailing slash, a sub-path) does not make it a
-/// different server. A URL with no usable origin cannot be matched against
-/// anything, so it is refused here rather than treated as a wildcard.
+/// Origin, not the whole URL: a bearer credential is scoped to a host. A URL
+/// with no usable origin is refused rather than treated as a wildcard.
 pub fn usable_origin(base_url: &str) -> Result<String, AuthError> {
-    // Validate through the engine first, so a malformed URL produces the
-    // engine's own specific diagnosis (a query string, embedded userinfo, a
-    // bad scheme) rather than a vaguer one invented here.
+    // The engine first, for its more specific diagnosis of a malformed URL.
     engine::check_base_url(base_url)?;
-    // Then the transport rule, for EVERY command and not just `auth login`.
-    // The engine is generic and accepts plain http on purpose; the policy
-    // that a credential may not travel in the clear belongs here, at the
-    // one place that decides which instance a credential is for. Without
-    // this, `otl api ...` against `http://remote-host` would put the bearer
-    // token on the wire unprotected.
+    // The engine accepts plain http on purpose, so the rule that a
+    // credential never travels in the clear is enforced here, for every
+    // command.
     transport::require_secure(base_url, "the instance URL")?;
     engine::base_url_origin(base_url).ok_or_else(|| {
         AuthError::Engine(EngineError::InvalidBaseUrl {
@@ -204,16 +176,11 @@ pub fn usable_origin(base_url: &str) -> Result<String, AuthError> {
 /// Refuse to add credentials for `origin` to a profile that already belongs
 /// to a different instance.
 ///
-/// The read-side check ([`source`]) refuses to USE mismatched credentials.
-/// This is the other half: it stops the mismatched state from being created
-/// at all. Without it a write can rewrite `profile.origin` and leave the
-/// previous instance's higher-priority credentials in place, which is
-/// exactly the state the read-side check was built to catch - and the state
-/// it would then wrongly accept, since the profile-level binding now
-/// "matches".
+/// The write-side half of the binding check in [`source`]: it stops a
+/// mismatched profile from being created at all.
 ///
-/// Must be called INSIDE the credential transaction as well as before any
-/// network work: another process can bind the profile in between.
+/// Call it inside the credential transaction as well as before any network
+/// work: another process can bind the profile in between.
 pub fn ensure_bindable(
     entry: Option<&credentials::ProfileCredentials>,
     profile: &str,
@@ -237,22 +204,15 @@ pub fn ensure_bindable(
             .unwrap_or_else(|| "an unrecorded instance".to_string()),
         current: origin.to_string(),
         // A dynamic registration can only be removed with the token stored
-        // alongside it, so point at the flag that does that rather than let
-        // the user strand an application on the server.
+        // alongside it, so point at the flag that does that.
         purge_hint: if dynamic_client { " --purge" } else { "" },
     }))
 }
 
-/// The credential store and profile, WITHOUT requiring an instance URL.
+/// The credential store and profile, without requiring an instance URL.
 ///
-/// `otl auth logout` uses this: every URL it talks to comes out of the
-/// credential file, so requiring `OUTLINE_URL` - and putting it through the
-/// transport rule - would make cleanup impossible in exactly the states
-/// that need cleaning up most: no instance configured, the wrong one
-/// configured, or a plaintext value stored before that rule existed. The
-/// only alternative left to a user then is deleting the file by hand, which
-/// takes the `registration_access_token` with it and orphans the DCR
-/// registration for good.
+/// For `otl auth logout`: every URL it contacts comes from the credential
+/// file, and it has to work when no usable instance is configured.
 pub fn open_store_without_instance(
     overrides: &Overrides,
 ) -> Result<(String, CredentialStore), AuthError> {
@@ -302,25 +262,19 @@ pub struct StoreContext {
 
 /// The credential a command will authenticate with.
 ///
-/// Deliberately opaque and deliberately not `Clone`: the only thing that can
-/// be done with one is [`Resolved::into_client`], which consumes it. There is
-/// no accessor that hands the secret back, so a future command cannot
-/// "just read the key" and route it somewhere the gate never saw.
+/// Opaque and not `Clone`: [`Resolved::into_client`] consumes it, and no
+/// accessor hands the secret back.
 enum Credential {
     /// A renewable OAuth session. Goes into the engine as a
     /// `CredentialSource` so refresh happens inside the request channel.
     Session(Arc<CredentialProvider>),
-    /// One fixed key, released by [`config::Config::release`] and by nothing
-    /// else.
+    /// One fixed key, released by [`config::Config::release`].
     Fixed(String),
 }
 
 /// A credential the gate has approved, plus the non-secret summary of it.
 ///
-/// Returned by [`resolve_credential`], which is the ONE place a credential
-/// is chosen. `otl api`, the curated commands and `otl auth info` all come
-/// through here; before this, `auth info` had its own path and released a
-/// global environment key that `otl api` refused on the same configuration.
+/// Returned by [`resolve_credential`], the one place a credential is chosen.
 pub struct Resolved {
     credential: Credential,
     /// Everything `otl auth info` prints. Contains no secret.
@@ -330,9 +284,8 @@ pub struct Resolved {
 impl Resolved {
     /// Turn the credential into a request channel, consuming it.
     ///
-    /// The only exit. `base_url` is the caller's, but the credential was
-    /// approved for the settings that produced it, so callers pass the same
-    /// instance's URL - `open_client` and `auth info` both do.
+    /// The credential was approved for one instance, so `base_url` must be
+    /// that instance's URL.
     pub fn into_client(self, base_url: &str) -> Result<engine::Client, AuthError> {
         match self.credential {
             Credential::Session(provider) => {
@@ -355,31 +308,13 @@ impl fmt::Debug for Resolved {
     }
 }
 
-/// Choose the credential for `instance`, applying every rule exactly once.
+/// Choose the credential for `instance`. Every command comes through here.
 ///
-/// # Why this is one function and not three
-///
-/// "Credentials must not cross instances" has now been fixed three times on
-/// three different paths: the read path (R1), the write path (R2), and
-/// `otl auth info`'s live identity check (R6). Each fix was correct and each
-/// one left the other paths to be found later, because each path did its own
-/// resolution. So the paths are gone: there is one, and the rules are stated
-/// here once.
-///
-/// 1. **Instance binding.** [`check_binding`] refuses a stored credential
-///    another instance issued, before anything is chosen.
-/// 2. **A session outranks a fixed key.** `auth = "..."` names the login
-///    FLOW, not a filter on what is already stored, so a session
-///    `otl auth login` wrote is used even at the default setting - and the
-///    summary reports what that shadows.
-/// 3. **A fixed key comes from the config gate and nowhere else.** Which
-///    store supplies it - the credential file or the environment - and
-///    whether the environment may supply it at all for these settings is
-///    [`config::Config::release`]'s decision. That is the rule
-///    `auth info` used to bypass: it read `OUTLINE_API_KEY` directly, while
-///    the gate scopes a profile's key to `OUTLINE_API_KEY_<PROFILE>` and
-///    refuses to fall back, because falling back sends one workspace's key
-///    to another workspace's server.
+/// 1. [`check_binding`] refuses a stored credential another instance issued.
+/// 2. A session outranks a fixed key: `auth = "..."` names the login flow,
+///    not a filter on what is stored. The summary reports what it shadows.
+/// 3. A fixed key comes only from [`config::Config::release`], which decides
+///    whether the credential file or the environment supplies it.
 pub fn resolve_credential(
     instance: &Instance,
     store: &CredentialStore,
@@ -408,10 +343,8 @@ pub fn resolve_credential(
     let method = match source {
         config::CredentialSource::CredentialFile => Method::StoredApiKey,
         config::CredentialSource::Environment => {
-            // Warned here, where the key is CHOSEN: once per command run
-            // rather than once per request, and only for a key the gate
-            // actually released - which is also how the warning learns WHICH
-            // variable to name, since a selected profile has its own.
+            // Warned here so it fires once per run, and only for a key the
+            // gate released.
             warn_about_env_key(&env_key_variable(instance.settings()));
             available.push(Method::EnvApiKey);
             Method::EnvApiKey
@@ -423,14 +356,8 @@ pub fn resolve_credential(
     })
 }
 
-/// The environment variable a fixed key was released from.
-///
-/// Config owns the naming rule (`OUTLINE_API_KEY_<PROFILE>`, or the global
-/// variable when no profile is in effect); this asks it rather than
-/// reconstructing it, so the warning cannot name a variable the gate would
-/// not have read. A profile whose name has no usable variable form cannot
-/// have released a key from the environment at all, so the fallback is only
-/// reachable if that rule changes.
+/// The environment variable a fixed key was released from, by config's own
+/// naming rule.
 fn env_key_variable(settings: &Settings) -> String {
     settings
         .profile()
@@ -438,21 +365,13 @@ fn env_key_variable(settings: &Settings) -> String {
         .unwrap_or_else(|| ENV_API_KEY.to_string())
 }
 
-/// Whether THE INSTANCE answered, for a failure on the request path.
+/// Whether the instance answered, for a failure on the request path.
 ///
-/// For `otl doctor`, which reports it as a fact. The question is about the
-/// instance specifically, which is why every OAuth failure answers `false`:
-/// a refresh that fails happens BEFORE the API request, and the endpoint that
-/// answered it was the token endpoint, not the instance. Saying otherwise
-/// would send a user looking at their instance for a problem that is at their
-/// identity provider - and saying `reachable: true` for a request that was
-/// never built would be worse still.
+/// For `otl doctor`. An OAuth failure answers `false`: the token endpoint
+/// answered it, before any request reached the instance.
 pub fn instance_answered(error: &AuthError) -> bool {
     match error {
         AuthError::Engine(inner) => crate::errors::server_answered(inner),
-        // A store, config or missing-credential failure is local by
-        // definition; an OAuth failure is at the token endpoint. Neither is
-        // the instance answering.
         AuthError::OAuth(_)
         | AuthError::Store(_)
         | AuthError::Config(_)
@@ -462,20 +381,13 @@ pub fn instance_answered(error: &AuthError) -> bool {
 
 /// Build the request-channel client for the active profile.
 ///
-/// The single entry point every command uses: it wires the resolved
-/// credential - API key or auto-renewing OAuth session - into
-/// `engine::Client`, so renewal happens inside the one request channel
-/// rather than in each command.
+/// An OAuth session renews inside the request channel, not in each command.
 pub fn client(overrides: &Overrides) -> Result<engine::Client, CliError> {
     open_client(overrides).map(|(client, _)| client)
 }
 
-/// Build the request-channel client AND report which instance it points at.
-///
-/// The origin is returned rather than re-derived by the caller: it is the
-/// origin the credential was checked against, and a caller that computed its
-/// own could end up printing links for an instance the credential was never
-/// released for.
+/// Build the request-channel client and return the origin the credential
+/// was checked against.
 pub fn open_client(overrides: &Overrides) -> Result<(engine::Client, String), CliError> {
     let instance = resolve_instance(overrides).map_err(map_auth_error)?;
     let store = CredentialStore::discover().map_err(store_failed)?;
@@ -516,9 +428,6 @@ impl Identity {
 }
 
 /// Ask the instance who this credential belongs to.
-///
-/// Goes through `engine::Client`, i.e. the ordinary request channel: local
-/// validation, throttling, backoff and token renewal all apply.
 pub fn fetch_identity(client: &engine::Client) -> Result<Identity, AuthError> {
     let op = crate::ops::find(IDENTITY_OPERATION).ok_or_else(|| {
         AuthError::OAuth(OAuthError::Malformed {
@@ -555,29 +464,21 @@ fn string_at(value: &serde_json::Value, path: &[&str]) -> Option<String> {
 /// exit 2 means "fix something locally". See `docs/exit-codes.md`.
 pub fn map_auth_error(error: AuthError) -> CliError {
     match error {
-        // The engine's own mapper, because it composes the hint text as well
-        // as choosing the class; the class it chooses is the one
-        // [`exit_code_of`] reports for the same error.
+        // The engine's mapper also composes the hint text.
         AuthError::Engine(inner) => map_engine_error(inner),
-        // Every other class is Display-transparent, so the wrapped error and
-        // the wrapper render identically and the code comes from the one
-        // table below.
         other => CliError::new(exit_code_of(&other), other),
     }
 }
 
 /// The exit code an authentication failure produces, without consuming it.
 ///
-/// The borrowing half of [`map_auth_error`], for `otl doctor`: a report has
-/// to state the code a failure WOULD have produced while keeping the error
-/// to print. Deliberately not a second table - each arm delegates to the
-/// same classifier `map_auth_error` uses, so the two cannot drift.
+/// The borrowing half of [`map_auth_error`], for `otl doctor`. Each arm
+/// delegates to the same classifier, so the two cannot drift.
 pub fn exit_code_of(error: &AuthError) -> ExitCode {
     match error {
         AuthError::Engine(inner) => crate::errors::engine_exit_code(inner),
         AuthError::OAuth(inner) => oauth_exit_code(inner),
-        // Every store or config failure is something the user fixes on their
-        // own machine: a permission bit, a path, a stale lock, a variable.
+        // Fixed on the user's own machine.
         AuthError::Store(_) | AuthError::Config(_) | AuthError::NoCredentials { .. } => {
             ExitCode::Usage
         }
@@ -606,10 +507,8 @@ fn oauth_exit_code(error: &OAuthError) -> ExitCode {
         | OAuthError::InsecureStoredEndpoint { .. }
         | OAuthError::RetireFailed { .. }
         | OAuthError::ConcurrentLogin { .. } => ExitCode::Usage,
-        // A registration exists on the server that nothing can remove. Not
-        // a local configuration problem, and not something a retry fixes:
-        // it needs an administrator, so it gets the generic failure code
-        // rather than pretending to be actionable here.
+        // A server-side registration nothing can remove: it needs an
+        // administrator.
         OAuthError::OrphanedRegistration { .. } => ExitCode::Failure,
         OAuthError::Transport { .. } => ExitCode::Network,
         OAuthError::Endpoint { status, .. } => match status {
@@ -642,9 +541,6 @@ mod tests {
         assert!(text.contains(ENV_API_KEY), "{text}");
     }
 
-    /// `reachable` is about THE INSTANCE. A refresh that failed happened at
-    /// the token endpoint, before any request to the instance, so it is not
-    /// the instance answering - and a local failure certainly is not.
     #[test]
     fn only_the_instance_answering_counts_as_the_instance_answering() {
         assert!(instance_answered(&AuthError::Engine(EngineError::Api {

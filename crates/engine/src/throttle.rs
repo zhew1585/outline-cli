@@ -1,10 +1,9 @@
 //! Token-bucket request throttle.
 //!
-//! A [`Throttle`] is a shared handle (`Arc`) that callers own and hand to
-//! every [`crate::Client`] that should share one budget - there is no
-//! mutable global. [`Throttle::process_wide`] returns the conventional
-//! one-per-process handle for callers that want exactly that, and tests
-//! can inject an isolated throttle instead.
+//! A [`Throttle`] is a shared handle (`Arc`) that callers hand to every
+//! [`crate::Client`] that should share one budget.
+//! [`Throttle::process_wide`] returns the one-per-process handle; tests can
+//! inject an isolated throttle instead.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -87,11 +86,8 @@ impl Throttle {
         }
     }
 
-    /// The conventional one-per-process throttle at the default rate.
-    ///
-    /// The `OnceLock` holds an immutable `Arc` handle; all mutable state
-    /// lives inside it, so this is shared-via-`Arc`, not a mutable global.
-    /// Clients that must not share this budget are given their own handle.
+    /// The one-per-process throttle at the default rate. Clients that must
+    /// not share this budget are given their own handle.
     pub fn process_wide() -> Self {
         static SHARED: OnceLock<Throttle> = OnceLock::new();
         SHARED

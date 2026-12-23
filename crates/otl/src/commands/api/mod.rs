@@ -9,23 +9,13 @@
 //! restores the server's error text for a `--body` request, which is
 //! withheld by default because it may quote the body.
 //!
-//! # Three jobs, three modules
-//!
-//! This module owns CALLING an operation. The other two are local-only and
-//! answer the questions a caller has before it can call anything:
+//! This module calls an operation. The local-only helpers:
 //!
 //! - [`list`] - which operations exist ([`LIST_OPERATION`]);
 //! - [`describe`] - what one operation takes and returns
-//!   ([`DESCRIBE_OPERATION`]).
-//!
-//! Both of those answer with [`curated`]'s reverse index attached, because
-//! "which operation" is rarely the whole question: an operation with a
-//! curated command has a semver-stable front door, and this command's own
-//! output does not.
-//!
-//! Both are reserved first positionals rather than clap subcommands; see
-//! [`reserved`] for why, and for what happens if a spec ever declares an
-//! operation by one of those names.
+//!   ([`DESCRIBE_OPERATION`]);
+//! - [`curated`] - the stable command, if any, that covers an operation;
+//! - [`reserved`] - routing those reserved first positionals.
 
 mod curated;
 mod describe;
@@ -72,10 +62,7 @@ pub(crate) const LIST_OPERATION: &str = "list";
 /// full request/response contract instead of calling it.
 pub(crate) const DESCRIBE_OPERATION: &str = "describe";
 
-/// Maximum accepted size of a `--body` file.
-///
-/// The body is read into memory, parsed and copied, so an unbounded file
-/// would turn into an out-of-memory abort instead of a clean usage error.
+/// Maximum accepted size of a `--body` file, which is read into memory.
 pub const MAX_BODY_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Arguments for `otl api`.
@@ -94,9 +81,7 @@ pub struct ApiArgs {
     /// API operation name, e.g. `documents.info`. Two reserved words:
     /// `list` enumerates every operation, `describe <operation>` prints one
     /// operation's parameters and response fields.
-    // `Option` only so `otl api --help` can be answered without a name;
-    // `required_unless_present` keeps it mandatory everywhere else, so every
-    // path that needs a name below is guaranteed one by clap.
+    // `Option` only so `otl api --help` works without a name.
     #[arg(required_unless_present = "help")]
     pub operation: Option<String>,
 
@@ -146,17 +131,11 @@ enum Payload {
 /// Run the `api` subcommand. Configuration and argument validation happen
 /// before any network request.
 ///
-/// `overrides` carries the command-line configuration layer, which outranks
-/// the environment and the user config file key by key. `root` builds the
-/// whole clap command on demand, and is only called to render `otl api
-/// --help`: passing the builder rather than the built command keeps the
-/// cost off every other invocation, and rendering from the REAL command
-/// tree is what keeps that help text identical to the one clap used to
-/// print (global flags included) instead of a second, drifting copy.
+/// `overrides` is the command-line configuration layer. `root` builds the
+/// real clap command, and is called only to render `otl api --help`.
 ///
-/// Three of the four paths below are purely local - `list`, `describe` and
-/// any form of `--help` need no configuration, no credential and no
-/// network - so they are resolved before [`auth::client`] is ever built.
+/// `list`, `describe` and `--help` are purely local, so they are resolved
+/// before [`auth::client`] is built.
 pub fn run(
     cmd: &ApiArgs,
     mode: OutputMode,
@@ -183,10 +162,8 @@ fn call(
         Payload::Raw(_) => None,
     };
     check_limit_usage(cmd, op, &payload, pagination.is_some())?;
-    // One place resolves configuration AND the credential for every command,
-    // and hands the request channel a source that renews itself. `otl api`
-    // must not build its own client: renewal, the transport rule and the
-    // instance binding all live behind this call (see `crate::auth`).
+    // Never build a client here: renewal, the transport rule and the
+    // instance binding all live behind `auth::client`.
     let client = auth::client(overrides)?;
     let detail = error_detail(cmd);
     let fetched = match (&payload, &pagination) {
@@ -204,8 +181,7 @@ fn call(
     .map_err(|error| execute_error(error, detail))?;
 
     if fetched.offset_unconfirmed {
-        // Once per command, not once per page: the rows are usable, the
-        // boundaries between them just could not be verified.
+        // Once per command, not once per page.
         stdio::write_diagnostic_line(UNCONFIRMED_OFFSET_NOTICE);
     }
     if let Some(truncation) = &fetched.truncation {
@@ -216,10 +192,9 @@ fn call(
 
 /// Reject `--limit` where it cannot mean anything, before any request.
 ///
-/// `--limit` (a total cap) and a raw `limit=` argument (a per-page size)
-/// mean different things and would silently fight each other, so asking
-/// for both is a usage error rather than a guess. `--limit` on a `--body`
-/// call or on an operation that does not paginate would be a silent no-op.
+/// `--limit` (a total cap) conflicts with a raw `limit=` argument (a page
+/// size), and would be a silent no-op on a `--body` call or an operation
+/// that does not paginate.
 fn check_limit_usage(
     cmd: &ApiArgs,
     op: &OpSpec,
@@ -261,9 +236,8 @@ fn validation_mode(cmd: &ApiArgs) -> ValidationMode {
 
 /// How much of a server error may be shown.
 ///
-/// A `--body` request is the one case where server text can quote values
-/// the CLI never saw as arguments, so its free-form message is withheld
-/// unless the user opts in with `--show-server-message`.
+/// A `--body` request's server message can quote the body, so it is
+/// withheld unless `--show-server-message` is given.
 fn error_detail(cmd: &ApiArgs) -> ErrorDetail {
     if cmd.body.is_some() && !cmd.show_server_message {
         ErrorDetail::CodeOnly
@@ -288,9 +262,8 @@ fn build_payload(cmd: &ApiArgs) -> Result<Payload, CliError> {
 
 /// Read and pre-validate a `--body @file.json` argument.
 ///
-/// The content must be at most [`MAX_BODY_FILE_BYTES`] and parse as JSON
-/// (fail fast with the file named, before any network request) but is
-/// later sent verbatim, byte-for-byte.
+/// The content must be at most [`MAX_BODY_FILE_BYTES`] and parse as JSON,
+/// and is sent verbatim.
 fn load_body_file(value: &str) -> Result<String, CliError> {
     let Some(path) = value.strip_prefix('@') else {
         return Err(CliError::usage(anyhow!(
@@ -298,8 +271,7 @@ fn load_body_file(value: &str) -> Result<String, CliError> {
         )));
     };
     let raw = input::read_utf8(Path::new(path), "--body", MAX_BODY_FILE_BYTES)?;
-    // Validate without materializing a Value tree: the bytes are sent as
-    // they are, so only well-formedness matters here.
+    // Only well-formedness matters, so no `Value` tree is built.
     if let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(&raw) {
         return Err(CliError::usage(anyhow!(
             "--body file {path:?} is not valid JSON: {error}"
@@ -310,12 +282,7 @@ fn load_body_file(value: &str) -> Result<String, CliError> {
 
 /// Map an engine error from the execute path to a CLI error.
 ///
-/// Exit-code classification is owned by `crate::errors` (the documented
-/// 0..7 table); this function only adds the `otl api`-specific way out of
-/// each situation: the `--body` hint for a value no `key=value` argument
-/// can express, the dedicated-command note for an operation the generic
-/// client cannot call, and the `--show-server-message` opt-in when the
-/// server's own text was withheld.
+/// `crate::errors` owns the exit code; this adds the `otl api` hint.
 fn execute_error(error: EngineError, detail: ErrorDetail) -> CliError {
     let hint = hint_for(&error, detail);
     map_engine_error_with_hint(error, hint)
@@ -338,9 +305,8 @@ fn hint_for(error: &EngineError, detail: ErrorDetail) -> Option<&'static str> {
 
 /// Parse raw `key=value` CLI arguments; reject malformed ones fail-fast.
 ///
-/// A malformed argument is reported by POSITION only. Its text is never
-/// echoed: a user who forgets the key (or the `=`) would otherwise put a
-/// secret straight into the error message, its Debug and the source chain.
+/// A malformed argument is reported by position only, never echoed, since
+/// it may be a secret missing its key.
 fn parse_key_value_args(raw: &[String]) -> Result<Vec<(String, String)>, CliError> {
     raw.iter()
         .enumerate()
@@ -362,9 +328,8 @@ fn parse_key_value_args(raw: &[String]) -> Result<Vec<(String, String)>, CliErro
 /// Print the `data` field (or the whole envelope if absent) to stdout in
 /// the resolved output mode (raw JSON, or a table for list-shaped data).
 ///
-/// `schema` is the operation's compiled response shape, which drives table
-/// column selection; the same `data` convention is applied here and by the
-/// build pipeline that extracted it.
+/// `schema` is the operation's compiled response shape, which picks the
+/// table columns.
 fn print_response(
     response: &Value,
     mode: OutputMode,
@@ -373,7 +338,5 @@ fn print_response(
     let payload = response.get("data").unwrap_or(response);
     let rendered = render::render(payload, mode, schema)
         .map_err(|error| CliError::failure(anyhow!("failed to render response: {error}")))?;
-    // Never `println!` on the data path: a consumer that closes the pipe
-    // early must not turn into a panic and exit code 101.
     stdio::write_data_line(&rendered)
 }

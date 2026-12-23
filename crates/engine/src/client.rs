@@ -1,7 +1,7 @@
 //! The single request channel.
 //!
 //! Every authenticated HTTP call flows through one private request loop, so
-//! the crate has exactly one `.send()`. Validation, backoff, error mapping,
+//! the channel has exactly one `.send()`. Validation, backoff, error mapping,
 //! redirect policy, and token renewal live here.
 
 use std::fmt;
@@ -36,7 +36,7 @@ const MAX_ERROR_CODE_CHARS: usize = 64;
 /// Fallback message when an error response carries no usable text.
 const NO_ERROR_DETAILS: &str = "no error details in response body";
 /// Reason reported when a request cannot be assembled locally because a
-/// header value is not valid HTTP. Deliberately generic and value-free.
+/// header value is not valid HTTP. Generic and value-free.
 const INVALID_HEADER_REASON: &str =
     "a header value contains characters that are not valid in HTTP \
      (for example a newline or a control character)";
@@ -118,9 +118,8 @@ impl Client {
     /// Create a client whose credential comes from - and is renewed by - a
     /// [`CredentialSource`].
     ///
-    /// This is how token renewal reaches the channel: the source is
-    /// consulted before each request and once more, for a fresh value,
-    /// whenever the server answers HTTP 401.
+    /// The source is consulted before each request, and once more for a
+    /// fresh value when the server answers HTTP 401.
     pub fn with_credentials(
         base_url: &str,
         credential: Arc<dyn CredentialSource>,
@@ -211,19 +210,13 @@ impl Client {
     /// Execute one RPC operation, auto-paginating per `spec` and capping
     /// the total fetched rows at `max_items` when given.
     ///
-    /// All pagination vocabulary comes from `spec`; the engine has no
-    /// convention of its own. Arguments are validated and coerced exactly
-    /// as in [`Client::execute`], then the descriptor's offset and page-size
-    /// parameters are set per page. If the caller's own arguments already
-    /// pin the page size, that is honored as manual paging: exactly one
-    /// page is fetched, and a full page is reported as possibly truncated.
+    /// Arguments are validated as in [`Client::execute`], then the
+    /// descriptor's offset and page-size parameters are set per page. If the
+    /// caller's arguments already pin the page size, exactly one page is
+    /// fetched and a full page is reported as possibly truncated. Callers
+    /// must surface [`Fetched::truncation`] to the user.
     ///
-    /// The returned [`Fetched::truncation`] is `Some` whenever the result
-    /// may be incomplete; callers MUST surface it to the user - truncation
-    /// is never silent.
-    ///
-    /// Raw bodies are deliberately not paginated: [`Client::execute_raw`]
-    /// sends what it was given, verbatim and once.
+    /// Raw bodies ([`Client::execute_raw`]) are never paginated.
     pub fn execute_paged(
         &self,
         op: &OpSpec,
@@ -240,9 +233,7 @@ impl Client {
 
         if paginate::has_manual_page_size(spec, args) {
             let mut value = self.send(&op.path, encode(&body)?, ErrorDetail::Full)?;
-            // The single page goes through the same acceptance check as any
-            // auto-paginated page, so the offset-hint and items-pointer
-            // invariants cannot be skipped on this branch.
+            // Same acceptance check as an auto-paginated page.
             let accepted = paginate::accept_page(spec, &mut value, start, 1, 0)?;
             let truncation = paginate::manual_page_truncation(&accepted);
             let offset_unconfirmed = accepted.offset_unconfirmed;
@@ -271,14 +262,10 @@ impl Client {
     /// request) and is sent byte-for-byte verbatim, bypassing `key=value`
     /// assembly and parameter validation entirely.
     ///
-    /// A raw body may carry credentials this client knows nothing about,
-    /// and a server error response may quote the request it rejected.
-    /// There is no way to recognize such a quote after the fact - a secret
-    /// can be short, escaped differently, or overlap another value - so
-    /// the decision is categorical: with [`ErrorDetail::CodeOnly`] the
-    /// server's free-form text is withheld and only its structured error
-    /// code is reported. [`ErrorDetail::Full`] is the caller's explicit
-    /// opt-in to seeing text that may echo the body.
+    /// A server error response may quote the rejected body, which may carry
+    /// credentials this client cannot recognize. [`ErrorDetail::CodeOnly`]
+    /// withholds the server's free-form text and reports only its structured
+    /// code; [`ErrorDetail::Full`] is the caller's opt-in to seeing it.
     pub fn execute_raw(
         &self,
         op: &OpSpec,
@@ -298,24 +285,6 @@ impl Client {
 
     /// The single wire path: POST a JSON payload and parse the response.
     ///
-    /// This is the only `.send()` in the engine. It carries both bodies
-    /// serialized from `key=value` arguments and raw caller-supplied bytes,
-    /// so every request shares one set of headers, one error
-    /// classification, one credential-hygiene pipeline, and one renewal
-    /// hook.
-    ///
-    /// Renewal: the credential source is consulted once per request, and -
-    /// if the server answers HTTP 401 - asked exactly once for a renewed
-    /// value, after which the request is replayed verbatim. At most one
-    /// replay happens per request, so a source that hands back a
-    /// still-rejected credential cannot spin the channel.
-    ///
-    /// Redaction spans the WHOLE request, not the current attempt: every
-    /// credential this request has used stays in `used` and is passed to
-    /// the hygiene pipeline. The server saw the first token, so the
-    /// response to the replay can echo it back - and a pipeline that only
-    /// knew the renewed value would print the old one verbatim.
-    ///
     /// `detail` decides how much of a server error response may be
     /// surfaced (see [`Client::execute_raw`]).
     fn send(
@@ -334,6 +303,11 @@ impl Client {
     }
 
     /// Shared credential-renewal loop for JSON and redirect responses.
+    ///
+    /// On HTTP 401 the source is asked once for a renewed value and the
+    /// request is replayed verbatim, at most once. Every credential used
+    /// stays in `used` and is redacted from error text, since the response
+    /// to the replay can echo the first token.
     fn send_response(
         &self,
         op_path: &str,
@@ -369,7 +343,7 @@ impl Client {
     /// the retry policy.
     ///
     /// A 401 is handed back intact rather than turned into an error: only
-    /// [`Client::send`] knows whether a renewal is still available, and the
+    /// the caller knows whether a renewal is still available, and the
     /// response body is needed either way to report the server's message.
     fn send_once(
         &self,
@@ -487,10 +461,8 @@ impl Client {
     /// Classify a failure of `send()`.
     ///
     /// A builder failure never reached the network: the request could not
-    /// be assembled locally (an invalid header value, e.g. a credential
-    /// containing a newline). It must not be reported as a network problem,
-    /// and the underlying error is NOT retained - a builder error may embed
-    /// the offending header value.
+    /// be assembled (e.g. a credential containing a newline). Its error is
+    /// not retained, since it may embed the offending header value.
     fn send_error(&self, source: reqwest::Error, secrets: &[&str]) -> EngineError {
         if source.is_builder() {
             return EngineError::InvalidRequest {
@@ -500,17 +472,15 @@ impl Client {
         EngineError::Transport {
             origin: self.display_origin(secrets),
             kind: TransportKind::classify(&source),
-            // reqwest errors embed the full request URL in their Display
-            // AND Debug output (reqwest docs warn about this explicitly);
-            // strip it before the error is retained so the stored source is
-            // credential-free by construction.
+            // reqwest errors embed the full request URL in Display and
+            // Debug; strip it before the error is retained.
             source: source.without_url(),
         }
     }
 
     /// Classify a failure of reading/decoding a success response body.
     ///
-    /// A body that times out or is cut mid-transfer is a TRANSPORT failure,
+    /// A body that times out or is cut mid-transfer is a transport failure,
     /// not malformed JSON: callers must be able to tell "retry may help"
     /// from "the server sent something unparseable".
     fn body_error(&self, source: reqwest::Error, secrets: &[&str]) -> EngineError {
@@ -529,9 +499,7 @@ impl Client {
     }
 
     /// The origin for error messages, passed through secret redaction as
-    /// defense in depth (an origin should never contain a credential, but
-    /// no URL-derived text reaches output without going through the
-    /// pipeline).
+    /// defense in depth.
     fn display_origin(&self, secrets: &[&str]) -> String {
         redact_all(&self.origin, secrets)
     }
@@ -604,19 +572,15 @@ fn page_body(body: &Value, spec: &PaginationSpec, offset: u64, limit: u64) -> Va
 /// `http`/`https`, has a host, and carries no userinfo, query, or fragment
 /// - the same shape [`Client::new`] enforces.
 ///
-/// Validity is NOT a credential-safety guarantee: a valid base URL may
+/// Validity is not a credential-safety guarantee: a valid base URL may
 /// still carry secrets in its path. Never display a full base URL; use
 /// [`base_url_origin`] for anything user-visible.
 pub fn is_valid_base_url(base_url: &str) -> bool {
     validate_base_url(base_url).is_ok()
 }
 
-/// Check a base URL against [`Client::new`]'s shape rules, reporting WHY
-/// it was rejected.
-///
-/// The Result-returning counterpart of [`is_valid_base_url`], for callers
-/// that need to validate a URL before building a client and want to pass
-/// the engine's own diagnosis on to the user rather than inventing one.
+/// Check a base URL against [`Client::new`]'s shape rules, reporting why
+/// it was rejected: the `Result` counterpart of [`is_valid_base_url`].
 pub fn check_base_url(base_url: &str) -> Result<(), EngineError> {
     validate_base_url(base_url).map(|_| ())
 }
@@ -674,18 +638,10 @@ struct ApiErrorParts {
 
 /// Pull best-effort typed error info out of an error response.
 ///
-/// The body read is capped at [`MAX_ERROR_BODY_BYTES`]; one extra byte is
-/// requested so a cap hit is detectable, which makes the trailing fragment
-/// of a cut body droppable as a unit.
-///
-/// With [`ErrorDetail::Full`] every extracted field goes through
-/// [`clean_server_text`], which owns the whole credential-hygiene pipeline
-/// (redaction before AND after normalization, smuggling check, length cap).
-///
-/// With [`ErrorDetail::CodeOnly`] the free-form text is dropped entirely
-/// and only a code-shaped [`is_error_code`] value is reported: server text
-/// may quote the request body, and no filter can reliably recognize a
-/// caller's own secret inside it after the fact.
+/// The body read is capped at [`MAX_ERROR_BODY_BYTES`], plus one byte so a
+/// cap hit is detectable. With [`ErrorDetail::Full`] every field goes
+/// through the sanitize pipeline; with [`ErrorDetail::CodeOnly`] only a
+/// code-shaped value is reported.
 fn extract_error_parts(
     response: reqwest::blocking::Response,
     secrets: &[&str],
@@ -725,12 +681,9 @@ fn extract_error_parts(
 
 /// Pull the code and message out of an error body that may be shown.
 ///
-/// Whether a piece of text may itself be cut mid-way governs the cap-tail
-/// treatment. A body that PARSED is complete no matter how it was capped -
-/// JSON tolerates unlimited trailing whitespace, so a complete envelope can
-/// sit inside a capped body - and dropping the last word of a complete
-/// field would corrupt a legitimate diagnostic for no security gain. The
-/// fragment check still applies to every field either way.
+/// A body that parsed is complete however it was capped (JSON tolerates
+/// trailing whitespace), so only unparsed raw text gets the cap-tail
+/// treatment.
 fn surfaced_parts(
     parsed: Option<&Value>,
     body: &str,
@@ -763,12 +716,9 @@ fn surfaced_parts(
 
 /// Describe an error response without repeating any free-form text.
 ///
-/// The structured error code is reported when the response carries one in
-/// a code-shaped field ([`is_error_code`]); a server that puts prose - or
-/// a quoted request body - there is treated as having sent no code. The
-/// surviving code still goes through [`clean_server_text`] (and is
-/// re-checked afterwards) so that a code that smuggles our own bearer token
-/// is discarded rather than printed.
+/// The structured code is reported only when code-shaped
+/// ([`is_error_code`]), and is re-checked after sanitizing so a code that
+/// smuggles a token is discarded.
 fn withheld_parts(parsed: Option<&Value>, secrets: &[&str]) -> ApiErrorParts {
     let code = parsed
         .and_then(|json| json.get("error").or_else(|| json.get("code")))
@@ -785,9 +735,8 @@ fn withheld_parts(parsed: Option<&Value>, secrets: &[&str]) -> ApiErrorParts {
 /// Whether `text` has the shape of a machine-readable error code: a short
 /// run of ASCII alphanumerics and `_`, `-`, `.` separators.
 ///
-/// Deliberately strict: it is what separates a stable code from arbitrary
-/// server text that might embed the request body. Being ASCII-only, a
-/// string that passes can carry no invisible characters either.
+/// Strict, so arbitrary server text that might embed the request body
+/// never passes. Being ASCII-only, it also carries no invisible characters.
 fn is_error_code(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_ERROR_CODE_CHARS

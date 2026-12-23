@@ -1,25 +1,10 @@
-//! Rebuilding a collection's document hierarchy from a flat list.
+//! Rebuilding a collection's document hierarchy from the flat
+//! `documents.list` rows, for `otl docs export`.
 //!
-//! `documents.list` is the paginated (and therefore complete) view of a
-//! collection, but it is flat: each row only points at its parent. This
-//! module turns that into the forest `otl docs export` mirrors on disk.
-//!
-//! It is defensive on purpose, because the input is server data and the
-//! consumer creates directories from it:
-//!
-//! - a parent that is not in the list (filtered out, or on the far side of
-//!   a `--limit`) makes the document a root, never a dangling reference;
-//! - a document that is its own parent, or part of a parent CYCLE, is
-//!   promoted to a root, so the walk cannot loop forever;
-//! - a row without a usable id cannot be fetched, so it is dropped - but
-//!   REPORTED, through [`Plan::unusable`]. The server said that document
-//!   exists; dropping it quietly would let an export claim to be complete
-//!   while missing it. A duplicate id keeps its first occurrence and is not
-//!   reported, because the document itself is not missing;
-//! - siblings are ordered by title then id, so re-exporting the same
-//!   collection produces the same tree regardless of API ordering.
-//!
-//! Everything here is pure, so all of it is unit-testable without a server.
+//! The input is server data, so: an unknown parent makes a root, a parent
+//! cycle is broken, a row without a usable id is reported through
+//! [`Plan::unusable`], a duplicate id keeps its first occurrence, and
+//! siblings are ordered by title then id so re-exports are stable.
 
 use std::collections::HashSet;
 
@@ -31,9 +16,7 @@ use crate::stdio;
 /// Maximum directory nesting created by an export.
 ///
 /// Deeper documents are written next to their parent instead of below it
-/// (with a warning). The cap exists because a path grows with every level
-/// and Windows still refuses long ones by default; a hierarchy this deep is
-/// also unnavigable.
+/// (with a warning), since Windows refuses long paths by default.
 pub const MAX_DEPTH: usize = 8;
 
 /// One document's place in the tree.
@@ -57,16 +40,9 @@ pub struct Unusable {
 impl Unusable {
     /// How this row is named in the failure summary.
     ///
-    /// There is no document id to print - that is the whole problem - so
-    /// the position in the listing stands in for one, with the title when
-    /// the row had one.
-    ///
-    /// The title is SERVER text written by whoever can edit the document,
-    /// and this string goes to stderr as a plain line. It therefore goes
-    /// through [`crate::text::quote`] first, like every other piece of
-    /// server text that reaches a terminal: untouched, a title could set
-    /// the clipboard with `ESC ] 52`, or contain a newline and forge an
-    /// extra failure entry in the summary.
+    /// The listing position stands in for the missing id, with the title
+    /// when there is one. The title is server text bound for a terminal,
+    /// so it goes through [`crate::text::quote`].
     pub fn label(&self) -> String {
         let title = crate::text::quote(&self.title);
         if title.is_empty() {
@@ -107,9 +83,8 @@ impl<'a> Plan<'a> {
 
     /// Every node below `node`, at any depth.
     ///
-    /// Walked with an explicit stack and a seen-set: the forest is built
-    /// from server data, so neither its depth nor (before
-    /// [`break_cycles`]) its acyclicity may be assumed here.
+    /// Walked with an explicit stack and a seen-set, since the forest comes
+    /// from server data.
     pub fn descendants(&self, node: usize) -> Vec<usize> {
         let mut seen = vec![false; self.entries.len()];
         let mut stack: Vec<usize> = self.children(node).to_vec();
@@ -125,10 +100,8 @@ impl<'a> Plan<'a> {
         found
     }
 
-    /// Listing rows that could not be turned into documents.
-    ///
-    /// Never empty silently: the caller is expected to fold these into
-    /// whatever it reports as the completeness of its own work.
+    /// Listing rows that could not be turned into documents. The caller
+    /// must count these against completeness.
     pub fn unusable(&self) -> &[Unusable] {
         &self.unusable
     }
@@ -181,12 +154,8 @@ struct Collected<'a> {
 
 /// Extract the usable rows and their raw parent ids.
 ///
-/// A row is dropped when it has no id (it could not be fetched) and when
-/// its id was already seen. The second case is not hypothetical: a server
-/// whose ordering shifts between page requests can return the same document
-/// on two pages, and keeping both would fetch it twice, write it twice
-/// under two de-duplicated names, and inflate every count in the summary.
-/// One document, one file.
+/// A row is dropped when it has no id or its id was already seen; shifting
+/// order between pages can list one document twice.
 fn collect<'a>(documents: &'a [Value]) -> Collected<'a> {
     let mut entries = Vec::with_capacity(documents.len());
     let mut parents = Vec::with_capacity(documents.len());
@@ -195,9 +164,7 @@ fn collect<'a>(documents: &'a [Value]) -> Collected<'a> {
     let mut duplicates = 0_usize;
     for (position, document) in documents.iter().enumerate() {
         let Some(id) = fields::string_at(document, "/id").filter(|id| !id.is_empty()) else {
-            // No id means no way to fetch the document. It is still a
-            // document the server listed, so it is recorded rather than
-            // just counted: the caller has to be able to report it.
+            // Cannot be fetched, but must still be reported.
             unusable.push(Unusable {
                 position: position + 1,
                 title: fields::string_at(document, "/title")
@@ -234,9 +201,8 @@ fn collect<'a>(documents: &'a [Value]) -> Collected<'a> {
 
 /// Map document id to its position.
 ///
-/// [`collect`] has already dropped repeats, so every id appears once; the
-/// `or_insert` is kept so that a future change to `collect` degrades to
-/// "first occurrence wins" instead of silently re-pointing parents.
+/// [`collect`] has already dropped repeats; `or_insert` keeps the first
+/// occurrence regardless.
 fn index_of<'a>(entries: &[Entry<'a>]) -> std::collections::HashMap<&'a str, usize> {
     let mut index = std::collections::HashMap::with_capacity(entries.len());
     for (position, entry) in entries.iter().enumerate() {
@@ -247,8 +213,7 @@ fn index_of<'a>(entries: &[Entry<'a>]) -> std::collections::HashMap<&'a str, usi
 
 /// Resolve a raw parent id to a position in the plan.
 ///
-/// An unknown parent, or a document that claims itself as its parent, both
-/// mean "root": the alternative is a dangling edge or a one-node loop.
+/// An unknown parent, or a document that is its own parent, means "root".
 fn resolve_parent(
     parent: Option<&str>,
     position: usize,
@@ -260,9 +225,7 @@ fn resolve_parent(
 
 /// Promote one node of every parent cycle to a root.
 ///
-/// Without this a cyclic `parentDocumentId` chain - which a server should
-/// never produce but nothing stops it from producing - would make the
-/// export walk recurse forever.
+/// Otherwise a cyclic `parentDocumentId` chain would loop the export walk.
 fn break_cycles(parent: &mut [Option<usize>]) {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum State {
@@ -402,8 +365,7 @@ mod tests {
 
     #[test]
     fn a_parent_cycle_is_broken_and_every_document_stays_reachable() {
-        // A <- B <- A. Without breaking the loop the export would recurse
-        // forever; every document must still be written exactly once.
+        // A <- B <- A. Every document must still be written exactly once.
         let documents = vec![doc("a", "Alpha", Some("b")), doc("b", "Beta", Some("a"))];
         let plan = plan(&documents);
         assert_eq!(

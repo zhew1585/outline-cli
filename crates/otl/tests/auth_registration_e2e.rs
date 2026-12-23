@@ -1,6 +1,6 @@
 //! The dynamic client registration lifecycle: compensation when a
 //! registration cannot be recorded, refusal to strand one on the server,
-//! and what two concurrent logins do to each other (Stories 2.2 and 2.4).
+//! and what two concurrent logins do to each other.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -11,14 +11,12 @@ use serde_json::{json, Value};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-// --- findings [8] and [9]: never leave an undeletable registration --------
+// --- never leave an undeletable registration --------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_registration_that_cannot_be_saved_is_deleted_again() {
-    // The window: DCR succeeded on the server, but the local save failed.
-    // The registration_access_token is the only thing that can delete that
-    // application, and it is about to be lost - so the flow must undo the
-    // registration rather than leave an orphan nobody can remove.
+    // DCR succeeded but the local save failed, losing the only token that
+    // can delete the registration, so the flow deletes it at once.
     use std::os::unix::fs::PermissionsExt;
 
     let server = MockServer::start().await;
@@ -65,9 +63,8 @@ async fn a_registration_that_cannot_be_saved_is_deleted_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_orphan_that_cannot_be_undone_is_reported_with_its_client_id() {
-    // Save failed AND the compensating delete failed: an application is
-    // stranded on the server. The user has to be told, with the client id
-    // an administrator needs to find it.
+    // Save and compensating delete both failed: report the stranded client
+    // id an administrator needs.
     use std::os::unix::fs::PermissionsExt;
 
     let server = MockServer::start().await;
@@ -121,10 +118,9 @@ async fn an_orphan_that_cannot_be_undone_is_reported_with_its_client_id() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_superseded_registration_that_cannot_be_removed_blocks_re_registration() {
-    // The stored registration is pinned to a port that is now taken, and
-    // the server refuses to delete it. Registering a replacement would
-    // overwrite the only credential that could ever delete the old one, so
-    // the flow must stop instead.
+    // The stored registration's port is taken and the server refuses to
+    // delete it. A replacement would overwrite the only credential that can
+    // delete the old one, so the flow stops.
     let server = MockServer::start().await;
     mount_full_instance(&server).await;
     Mock::given(method("DELETE"))
@@ -190,15 +186,12 @@ async fn a_superseded_registration_that_cannot_be_removed_blocks_re_registration
     drop(squatter);
 }
 
-// --- finding [16]: a short-lived token must not restart the stampede ------
+// --- concurrent logins ------
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_logins_never_leave_an_unmanaged_registration() {
-    // Two logins start against an empty profile, both see "no cached
-    // client", and both register. Only one management token fits on disk,
-    // so the loser must DELETE its own registration rather than overwrite
-    // the winner's - otherwise an application is left on the server that
-    // nothing can ever remove.
+    // Both logins register. Only one management token fits on disk, so the
+    // loser deletes its own registration rather than overwrite the winner's.
     let server = MockServer::start().await;
     let base = server.uri();
     Mock::given(method("GET"))
@@ -206,8 +199,7 @@ async fn concurrent_logins_never_leave_an_unmanaged_registration() {
         .respond_with(ResponseTemplate::new(200).set_body_json(metadata(&base)))
         .mount(&server)
         .await;
-    // Each registration gets its own id, so the two logins really do own
-    // different applications.
+    // Each registration gets its own id.
     for (index, client) in ["dcr-a", "dcr-b", "dcr-c", "dcr-d"].iter().enumerate() {
         Mock::given(method("POST"))
             .and(path("/oauth/register"))
@@ -234,8 +226,7 @@ async fn concurrent_logins_never_leave_an_unmanaged_registration() {
         let base = base.clone();
         move || {
             // Neither login gets a redirect, so both stop at the callback
-            // wait - after registering and after persisting. That is the
-            // window this test is about.
+            // wait, after registering and persisting.
             let children: Vec<_> = (0..2)
                 .map(|_| {
                     otl(&path, &base)
@@ -278,8 +269,7 @@ async fn concurrent_logins_never_leave_an_unmanaged_registration() {
         .filter_map(|request| request.url.path().rsplit('/').next())
         .collect();
 
-    // Every registration that was created and is NOT the one on disk must
-    // have been deleted again.
+    // Every registration other than the one on disk was deleted again.
     let stored_client_id = store(dir.path())
         .load()
         .ok()
@@ -311,7 +301,7 @@ async fn concurrent_logins_never_leave_an_unmanaged_registration() {
     drop(server);
 }
 
-// --- finding [22]: a server-supplied client id is untrusted terminal text -
+// --- a server-supplied client id is untrusted terminal text -
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_client_id_cannot_forge_diagnostic_lines() {
@@ -362,8 +352,8 @@ async fn a_hostile_client_id_cannot_forge_diagnostic_lines() {
         printed.contains("orphaned"),
         "the stranded application must still be reported: {printed}"
     );
-    // The id is shown - an admin needs it - but stripped of anything that
-    // could forge a line or move the cursor.
+    // The id is shown, stripped of anything that could forge a line or move
+    // the cursor.
     assert!(printed.contains("evil"), "{printed}");
     assert!(
         !printed.contains('\u{1b}'),

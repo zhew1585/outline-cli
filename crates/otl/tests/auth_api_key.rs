@@ -1,9 +1,7 @@
 //! API key management and credential precedence.
 //!
-//! Three credentials can exist at once - an OAuth session, a key in the
-//! credential file, and a key in the environment - and exactly one of them
-//! must be sent. The order is asserted here against a wiremock instance
-//! that records which bearer value actually arrived.
+//! An OAuth session, a stored key and an environment key can all exist, and
+//! exactly one is sent. A wiremock instance records which bearer arrived.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -41,8 +39,7 @@ fn seed(dir: &Path, base: &str, oauth: bool, stored_key: bool) {
     }
     let store = CredentialStore::at(dir.to_path_buf());
     let mut file = CredentialFile::default();
-    // Credentials are bound to the instance that issued them; without the
-    // binding they are refused outright (see the cross-instance test).
+    // Unbound credentials are refused outright.
     file.profile_mut("default").origin = engine::base_url_origin(base);
     if stored_key {
         file.profile_mut("default").api_key = Some(STORED_KEY.to_string());
@@ -199,9 +196,8 @@ async fn the_plaintext_warning_can_be_silenced() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn credentials_are_never_sent_to_an_instance_that_did_not_issue_them() {
-    // The attack: sign in to instance A, then point OUTLINE_URL at an
-    // instance the attacker controls. Nothing must be sent to B - not the
-    // stored access token, and not a freshly minted one either.
+    // Signed in to one instance, OUTLINE_URL pointed at another: nothing is
+    // sent to the second.
     let attacker = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.info"))
@@ -217,9 +213,7 @@ async fn credentials_are_never_sent_to_an_instance_that_did_not_issue_them() {
     let (code, stderr) = {
         let attacker_url = attacker_url.clone();
         tokio::task::spawn_blocking(move || {
-            // Credentials issued by the victim instance...
             seed(&path, victim, true, true);
-            // ...and a command pointed at the attacker's.
             let output = otl(&path, &attacker_url)
                 .args(["api", "documents.info", "id=d"])
                 .output()
@@ -236,7 +230,6 @@ async fn credentials_are_never_sent_to_an_instance_that_did_not_issue_them() {
     assert_eq!(code, Some(2), "stderr: {stderr}");
     assert!(stderr.contains("docs.example.com"), "stderr: {stderr}");
     assert!(stderr.contains("refused"), "stderr: {stderr}");
-    // Nothing at all reached the attacker.
     assert!(
         attacker
             .received_requests()
@@ -252,9 +245,8 @@ async fn credentials_are_never_sent_to_an_instance_that_did_not_issue_them() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_environment_key_is_not_bound_to_a_stored_instance() {
-    // An environment key is supplied per invocation next to OUTLINE_URL, so
-    // there is no stored binding for it to contradict and it must keep
-    // working against any instance.
+    // An environment key has no stored binding, so it works against any
+    // instance.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.info"))
@@ -337,14 +329,9 @@ async fn auth_info_names_the_method_in_use_and_what_it_shadows() {
         "method: {}",
         report["method"]
     );
-    // What the release gate would hand over, in precedence order. The
-    // credential FILE's two entries, session first.
-    //
-    // The exported `OUTLINE_API_KEY` is deliberately NOT in this list:
-    // `available` lists only credentials the gate would actually release
-    // for these settings, and a profile-scoped setup would not release this
-    // one at all - so the
-    // exported key is reported as an observation on its own field below.
+    // What the release gate would hand over, in precedence order: the
+    // credential file's two entries, session first. The exported key is not
+    // released for these settings, so it is reported on its own field.
     let available: Vec<&str> = report["available"]
         .as_array()
         .unwrap()
@@ -354,8 +341,6 @@ async fn auth_info_names_the_method_in_use_and_what_it_shadows() {
     assert_eq!(available.len(), 2, "{available:?}");
     assert!(available[0].starts_with("oauth"), "{available:?}");
     assert!(available[1].contains("credential file"), "{available:?}");
-    // ...and the shadowed environment key is still surfaced, so a user who
-    // exported one is told why it is not in use.
     assert_eq!(report["plaintext_key_in_environment"], true, "{stdout}");
     assert_eq!(report["scope"], "read write");
     assert_eq!(report["account"], "Alice <alice@example.com>");
@@ -384,7 +369,7 @@ fn auth_info_works_with_no_credentials_at_all() {
     assert_eq!(report["credential_file_exists"], false);
 }
 
-// --- finding [17]: cross-instance WRITES must not create a mixed profile --
+// --- cross-instance writes must not create a mixed profile --
 
 /// Seed an OAuth session issued by `issuer`, bound to it.
 fn seed_session_for(dir: &Path, issuer: &str) {
@@ -408,10 +393,8 @@ fn seed_session_for(dir: &Path, issuer: &str) {
 
 #[test]
 fn set_key_for_another_instance_is_refused_rather_than_merged() {
-    // `set-key` must not rewrite `profile.origin` to the new instance
-    // while leaving the old one's OAuth session in place: the profile
-    // would LOOK bound to B, but OAuth outranks an API key, so the next
-    // request would send A's access token to B.
+    // Rebinding the profile to B while A's OAuth session stays would send
+    // A's token to B, since OAuth outranks an API key.
     use std::io::Write;
     use std::process::Stdio;
 
@@ -450,10 +433,8 @@ fn set_key_for_another_instance_is_refused_rather_than_merged() {
 
 #[test]
 fn a_hand_mixed_profile_is_refused_by_the_sessions_own_origin() {
-    // Defence in depth for the same bug: even if `profile.origin` says B -
-    // by a hand edit, or a future write path that forgets the guard - the
-    // session names its own issuer through the token endpoint discovery
-    // validated at login, so it cannot be passed off as B's.
+    // Even if `profile.origin` says B, the session's token endpoint names
+    // its real issuer.
     let dir = tempfile::tempdir().unwrap();
     seed_session_for(dir.path(), "https://a.example.com");
 
@@ -519,13 +500,11 @@ fn a_purge_hint_is_offered_when_a_dynamic_registration_would_linger() {
     );
 }
 
-// --- finding [21]: a leftover registration must not block an env key -----
+// --- a leftover registration must not block an env key -----
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_foreign_client_registration_alone_does_not_block_an_environment_key() {
-    // A client registration cannot authenticate anything, so a leftover one
-    // from another instance must not stop an environment key supplied for
-    // this one.
+    // A client registration cannot authenticate anything.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.info"))
@@ -587,13 +566,10 @@ async fn a_foreign_client_registration_alone_does_not_block_an_environment_key()
     assert_eq!(bearer, format!("Bearer {ENV_KEY}"));
 }
 
-// --- finding [18]: the ordinary API channel must require TLS -------------
+// --- the ordinary API channel must require TLS -------------
 
 #[test]
 fn a_remote_plaintext_instance_is_refused_for_ordinary_api_calls() {
-    // Transport is checked for ordinary API calls too, not just `auth
-    // login`: against http://remote-host the bearer token would go on the
-    // wire in the clear.
     let dir = tempfile::tempdir().unwrap();
     let output = otl(dir.path(), "http://docs.example.invalid")
         .env("OUTLINE_API_KEY", ENV_KEY)
@@ -652,8 +628,6 @@ fn a_remote_plaintext_instance_is_refused_by_auth_info_too() {
 
 #[test]
 fn a_loopback_instance_still_works_over_plaintext() {
-    // The documented exception must keep working, or every local
-    // development setup breaks.
     let dir = tempfile::tempdir().unwrap();
     let output = otl(dir.path(), "http://127.0.0.1:9")
         .env("OUTLINE_API_KEY", ENV_KEY)
@@ -662,7 +636,7 @@ fn a_loopback_instance_still_works_over_plaintext() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Nothing listens on port 9, so this is a transport failure (7) - which
-    // proves the request was attempted rather than refused as insecure (2).
+    // A transport failure (7) proves the request was attempted, not refused
+    // as insecure (2).
     assert_eq!(output.status.code(), Some(7), "stderr: {stderr}");
 }

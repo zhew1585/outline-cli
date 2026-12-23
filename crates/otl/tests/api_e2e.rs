@@ -12,12 +12,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 mod common;
 use common::isolate;
 
-/// `otl` with every machine-dependent input shut off.
-///
-/// `common::isolate` covers the credential file, the user config file, the
-/// selected profile, the plaintext-key notice and the spec cache; this suite
-/// adds only the instance and credential variables it sets per test.
-/// Dispatch must come from the built-in spec, not a synced one.
+/// `otl` with every machine-dependent input shut off, dispatching from the
+/// built-in spec.
 fn otl() -> Command {
     let mut cmd = Command::cargo_bin("otl").unwrap();
     isolate(&mut cmd)
@@ -379,11 +375,7 @@ async fn closed_stdout_pipe_exits_quietly_without_panicking() {
         .and(path("/api/documents.list"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": rows,
-            // `documents.list` is auto-paginated, and this stub answers
-            // every offset with the same rows. The paging echo makes it a
-            // single terminating page (rows received < applied page size),
-            // so the test measures broken-pipe handling and not 100 pages
-            // of repeated stub data.
+            // A short page ends auto-pagination after one request.
             "pagination": { "offset": 0, "limit": 100_000 },
         })))
         .mount(&server)
@@ -394,9 +386,8 @@ async fn closed_stdout_pipe_exits_quietly_without_panicking() {
         use std::io::Read;
         use std::process::{Command, Stdio};
 
-        // A std Command, not assert_cmd's, because this test needs the raw
-        // pipe handles - so the isolation `common::isolate` applies is spelled
-        // out here.
+        // A std Command for the raw pipe handles, so `common::isolate` is
+        // spelled out by hand.
         let mut child = Command::new(assert_cmd::cargo::cargo_bin("otl"))
             .env_remove("OUTLINE_URL")
             .env_remove("OUTLINE_API_KEY")
@@ -462,10 +453,8 @@ fn api_key_with_newline_exits_2_and_never_echoes_the_key() {
 
 #[test]
 fn base_url_path_secret_never_reaches_stderr() {
-    // a secret in the base URL PATH (token-in-path auth) plus
-    // the same value as API key. Nothing listens on port 9, so the request
-    // fails at the transport level - and neither the Transport Display nor
-    // the reqwest source chain may put the secret on stderr.
+    // A secret in the base URL path, also used as the API key. The transport
+    // error on port 9 must not put it on stderr.
     let output = otl()
         .env("OUTLINE_URL", "http://127.0.0.1:9/PATH-SECRET-9c7a")
         .env("OUTLINE_API_KEY", "PATH-SECRET-9c7a")
@@ -489,9 +478,7 @@ fn base_url_path_secret_never_reaches_stderr() {
 
 #[test]
 fn cli_error_debug_and_chain_are_credential_free() {
-    // The otl-level error type must stay credential-free even under {:?}
-    // and when its anyhow chain is walked, with a realistic engine error
-    // from the PATH-SECRET PoC as payload.
+    // Credential-free under {:?} and when its anyhow chain is walked.
     use std::borrow::Cow;
 
     let client =

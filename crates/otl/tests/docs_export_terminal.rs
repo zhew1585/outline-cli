@@ -1,15 +1,9 @@
-//! `otl docs export` - what reaches the TERMINAL.
+//! `otl docs export` - what reaches the terminal. Titles, ids, file names
+//! and paths all end up in diagnostics.
 //!
-//! Document titles, document ids, file names and paths all end up in
-//! diagnostics, and all of them are written by someone other than the
-//! person reading them. A terminal executes some of those bytes rather than
-//! printing them, so every one of these paths has to be neutralized.
-//!
-//! Two layers are under test here, and they are tested separately on
-//! purpose: `text::quote` at the call sites that must keep a value on one
-//! line, and the scrub inside `stdio::write_diagnostic_line` that catches
-//! whatever a future message forgets. The last test in this file is the one
-//! that fails if the sink layer is removed.
+//! Two layers are tested separately: `text::quote` at call sites that must
+//! keep a value on one line, and the scrub in `stdio::write_diagnostic_line`.
+//! The unquoted-path test fails if the scrub is removed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,10 +17,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_title_on_an_unusable_row_cannot_rewrite_the_terminal() {
-    // The failure summary names an unusable row by its title, and a title
-    // is written by anyone who can edit the document. Untouched, it could
-    // set the clipboard with OSC 52 or use a newline to forge an extra
-    // failure entry in the summary it appears in.
+    // OSC 52 sets the clipboard; a newline could forge a failure entry.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(request_path("/api/documents.list"))
@@ -56,9 +47,7 @@ async fn a_hostile_title_on_an_unusable_row_cannot_rewrite_the_terminal() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains('\u{1b}'), "ESC reached stderr: {stderr:?}");
     assert!(!stderr.contains('\u{7}'), "BEL reached stderr: {stderr:?}");
-    // The forged text is still shown - it is the real title - but folded
-    // onto the one line that belongs to this row, so it cannot pose as a
-    // second failure entry.
+    // The title is still shown, folded onto its row's one line.
     let forged_lines = stderr
         .lines()
         .filter(|line| line.trim_start().starts_with("fake-id:"))
@@ -68,10 +57,7 @@ async fn a_hostile_title_on_an_unusable_row_cannot_rewrite_the_terminal() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_document_id_cannot_rewrite_the_terminal() {
-    // The id of a document that FAILED goes into the failure summary. Like
-    // a title it is server text; unlike a title it also has to stay
-    // verbatim in the JSON so the user can retry with it. So the JSON keeps
-    // it raw and the terminal summary quotes it.
+    // The terminal summary quotes the id; the JSON keeps it raw for a retry.
     const HOSTILE: &str = "evil\u{1b}]52;c;cGF5bG9hZA==\u{7}\n  forged: failure";
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -119,19 +105,13 @@ async fn a_hostile_document_id_cannot_rewrite_the_terminal() {
         .count();
     assert_eq!(forged, 0, "an id forged a failure line: {stderr:?}");
 
-    // The JSON keeps the id exactly as the server sent it: that is what a
-    // retry needs, and JSON encoding makes it safe to carry.
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed["failed"][0]["id"], json!(HOSTILE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_leftover_filename_cannot_rewrite_the_terminal() {
-    // A filename may contain any byte but NUL and `/`, so the message that
-    // names a leftover is another place server-or-filesystem text reaches a
-    // terminal. Two layers have to hold: `stdio` scrubs the control classes
-    // on the way out of every diagnostic, and this value additionally goes
-    // through `text::quote` so it cannot introduce a line break.
+    // A filename may contain any byte but NUL and `/`.
     use std::os::unix::ffi::OsStrExt;
 
     let server = MockServer::start().await;
@@ -153,9 +133,7 @@ async fn a_hostile_leftover_filename_cannot_rewrite_the_terminal() {
     })
     .await;
 
-    // Not one of ours (the hex part is not hex), so it counts as ordinary
-    // content - but either message would carry the name, and neither may
-    // carry the bytes.
+    // Not one of ours (the hex part is not hex), so ordinary content.
     assert_eq!(output.status.code(), Some(2));
     assert!(
         !output.stderr.contains(&0x1b),
@@ -171,17 +149,19 @@ async fn a_hostile_leftover_filename_cannot_rewrite_the_terminal() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hostile_leftover_name_that_is_ours_is_also_scrubbed() {
-    // The same, on the path that classifies it as a leftover: a name that
-    // IS the exact shape we produce, with the hostile bytes after it.
+async fn our_own_leftover_in_a_hostile_directory_is_reported_scrubbed() {
+    // A name of our exact shape cannot carry control bytes, but the
+    // leftover message also prints the directory, unquoted.
+    use std::os::unix::ffi::OsStrExt;
+
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("export");
+    let out = dir.path().join(std::ffi::OsStr::from_bytes(
+        b"out\x1b]52;c;cGF5bG9hZA==\x07dir",
+    ));
     std::fs::create_dir_all(&out).unwrap();
-    // Exactly our shape, so `is_our_leftover` accepts it...
+    // Exactly our shape, so `is_our_leftover` accepts it.
     std::fs::write(out.join(".otl-export-0123456789abcdef.md"), "leftover").unwrap();
-    // ...next to a control-bearing sibling, so both messages are exercised
-    // across the two runs of this file.
     let uri = server.uri();
     let target = out.clone();
     let output = blocking(move || {
@@ -201,18 +181,20 @@ async fn a_hostile_leftover_name_that_is_ours_is_also_scrubbed() {
         "--overwrite does not replace leftovers, so it must not be offered \
          as if it did: {stderr}"
     );
+    assert!(
+        !output.stderr.contains(&0x1b),
+        "ESC reached stderr: {stderr:?}"
+    );
+    assert!(
+        !output.stderr.contains(&0x07),
+        "BEL reached stderr: {stderr:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_in_a_diagnostic_cannot_carry_control_characters() {
-    // The message that reports a non-empty output directory interpolates
-    // that directory's PATH, and does so without quoting it - a path is
-    // authored by whoever ran the command, not by a server, so quoting it
-    // at the call site would be noise.
-    //
-    // Which makes this the test that the sink scrub is load-bearing:
-    // nothing on this path calls `text::quote`, so if
-    // `write_diagnostic_line` stopped scrubbing, the bytes would arrive.
+    // The non-empty-directory message does not quote the path, so only the
+    // scrub in `write_diagnostic_line` stands in the way.
     use std::os::unix::ffi::OsStrExt;
 
     let server = MockServer::start().await;
@@ -249,10 +231,7 @@ async fn a_path_in_a_diagnostic_cannot_carry_control_characters() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_diagnostic_ever_carries_a_terminal_control_sequence() {
-    // A property over the whole command rather than one message: whatever
-    // the server sends and whatever it is called, nothing that reaches
-    // stderr may contain a byte a terminal would execute. This is the
-    // backstop for the next message someone adds without thinking about it.
+    // Backstop over the whole command, for messages added later.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(request_path("/api/documents.list"))

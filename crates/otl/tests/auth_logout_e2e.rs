@@ -1,5 +1,4 @@
 //! `otl auth logout`, `--purge`, and the registration lifecycle
-//!
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -100,7 +99,7 @@ async fn purge_deletes_the_dynamic_registration_from_the_server() {
     drop(server);
 }
 
-// --- finding [3]: credential-bearing requests must not follow redirects ---
+// --- a failed purge stays retryable ---
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_purge_keeps_the_credential_that_can_retry_it() {
@@ -152,8 +151,7 @@ async fn a_failed_purge_keeps_the_credential_that_can_retry_it() {
         registration.registration_client_uri.as_deref(),
         Some(&*format!("{base}/oauth/clients/dcr-client-1"))
     );
-    // And so did the session: the DELETE can still succeed later, so
-    // nothing that makes the retry possible is thrown away yet.
+    // And so did the session.
     assert!(
         !stored_session_absent(dir.path()),
         "a retryable failure destroyed the state the retry needs"
@@ -167,8 +165,6 @@ async fn a_failed_purge_keeps_the_credential_that_can_retry_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn force_discards_local_credentials_after_a_failed_purge() {
-    // The informed override: the user accepts that the application stays on
-    // the server and the tokens stay live until they expire.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/revoke"))
@@ -257,12 +253,8 @@ async fn a_retried_purge_succeeds_once_the_server_recovers() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn logout_revokes_at_the_instance_that_issued_the_session() {
-    // Revocation is anchored to the stored credential's own endpoint:
-    // anchoring to the shell's instance would refuse to revoke A's tokens
-    // while still deleting them locally, turning a revocable token into
-    // one that can never be revoked. The session records its own issuer;
-    // that is the anchor. `dcr::delete` works the same way.
-    // was visible in a single command.
+    // Revocation uses the session's own issuer, not the configured
+    // instance. `dcr::delete` works the same way.
     let issuer = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/revoke"))
@@ -283,8 +275,7 @@ async fn logout_revokes_at_the_instance_that_issued_the_session() {
                 &issuer_url,
                 Some(otl::auth::oauth::now_unix() + 3600),
             );
-            // Pointed somewhere else entirely, and at a plaintext remote
-            // URL that the transport rule refuses for every other command.
+            // Elsewhere, and plaintext: refused by every other command.
             let output = otl(&path, "http://elsewhere.example.invalid")
                 .args(["auth", "logout"])
                 .output()
@@ -311,10 +302,8 @@ async fn logout_revokes_at_the_instance_that_issued_the_session() {
 
 #[test]
 fn logout_works_for_a_profile_bound_to_a_plaintext_instance() {
-    // `logout` must not require `instance_origin`: a profile stored
-    // against a plaintext URL could otherwise not be cleaned up at all,
-    // and deleting the file by hand would take the
-    // registration_access_token with it and orphan the DCR registration.
+    // `logout` must not require `instance_origin`, or a plaintext profile
+    // could never be cleaned up.
     let dir = tempfile::tempdir().unwrap();
     seed_session(dir.path(), "http://legacy.example.invalid", Some(0));
 
@@ -323,8 +312,8 @@ fn logout_works_for_a_profile_bound_to_a_plaintext_instance() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The revocation endpoint is plaintext so it cannot be used, and no
-    // retry would change that - the credentials still come off the machine.
+    // The plaintext revocation endpoint is unusable, but the credentials
+    // still come off the machine.
     assert_ne!(
         output.status.code(),
         Some(2),
@@ -352,10 +341,8 @@ fn logout_works_with_no_instance_configured_at_all() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The point: logout is not blocked for want of an instance URL. It got
-    // as far as trying to revoke at the session's own issuer, which is
-    // unreachable here - so the credentials are kept for a retry, exactly
-    // as designed.
+    // Not blocked for want of an instance URL: it reached revocation at the
+    // session's unreachable issuer, so the credentials are kept for a retry.
     assert!(
         !stderr.contains("OUTLINE_URL is not set"),
         "logout demanded an instance URL it does not need: {stderr}"
@@ -384,9 +371,7 @@ fn logout_works_with_no_instance_configured_at_all() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_revocation_keeps_the_tokens_and_exits_non_zero() {
-    // The local copy must not be destroyed when revocation failed: the
-    // tokens stay live on the server, and the exit code must tell a
-    // script that cleanup did not complete.
+    // The tokens stay live on the server, so the local copy is kept.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/revoke"))
@@ -411,8 +396,7 @@ async fn a_failed_revocation_keeps_the_tokens_and_exits_non_zero() {
     .await
     .unwrap();
 
-    // 9 = partial failure: the local half of the logout was deliberately
-    // held back, which is neither success nor a plain request failure.
+    // 9 = partial failure: the local half of the logout was held back.
     assert_eq!(
         code,
         Some(9),
@@ -453,8 +437,7 @@ async fn force_discards_tokens_that_could_not_be_revoked() {
     .await
     .unwrap();
 
-    // Still non-zero: the local credentials are gone but the server was
-    // never told, which is exactly a partial result (exit 9).
+    // The server was never told: a partial result.
     assert_eq!(code, Some(9));
     assert!(stored_session_absent(dir.path()));
     drop(server);
@@ -464,17 +447,9 @@ async fn force_discards_tokens_that_could_not_be_revoked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_written_during_logout_is_reported_not_declared_signed_out() {
-    // The reviewer's race, reproduced against the real binary. Revocation
-    // requests go out BEFORE the credential lock is taken - they are slow,
-    // and holding the lock across them would block every other otl - so a
-    // concurrent refresh can land a rotated session in the file while they
-    // are in flight.
-    //
-    // `clear_if_unchanged` correctly refuses to delete that session: it is
-    // not the one this run acted on. What was wrong is what the user was
-    // then told - "Signed out", `revoked: true`, exit 0 - while a fully
-    // valid bearer session sat on disk, unrevoked. That is the same state
-    // this whole round exists to eliminate, reached by a different door.
+    // Revocation runs before the credential lock is taken, so a concurrent
+    // refresh can write a rotated session meanwhile. That session is kept,
+    // and logout must not then claim the user is signed out.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/revoke"))
@@ -499,9 +474,7 @@ async fn a_session_written_during_logout_is_reported_not_declared_signed_out() {
                 .spawn()
                 .unwrap();
 
-            // Stand in for a concurrent refresh completing: a rotated
-            // session, written through the same locked transaction a real
-            // refresh uses.
+            // Stand in for a concurrent refresh writing a rotated session.
             std::thread::sleep(Duration::from_millis(700));
             let store = store(&path);
             let mut file = store.load().unwrap();
@@ -522,8 +495,6 @@ async fn a_session_written_during_logout_is_reported_not_declared_signed_out() {
     .await
     .unwrap();
 
-    // The rotated session must still be there - deleting another process's
-    // session was never the right answer.
     let surviving = store(dir.path())
         .load()
         .unwrap()
@@ -532,7 +503,7 @@ async fn a_session_written_during_logout_is_reported_not_declared_signed_out() {
         .expect("the concurrently written session must survive");
     assert_eq!(surviving.access_token, "at-ROTATED");
 
-    // ...and the user must be told, in every channel.
+    // The user is told, in every channel.
     assert_eq!(
         code,
         Some(9),
@@ -555,8 +526,6 @@ async fn a_session_written_during_logout_is_reported_not_declared_signed_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_uncontended_logout_still_reports_plain_success() {
-    // The other side of the same assertion: without a concurrent write,
-    // nothing changes - exit 0 and `revoked: true`.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/revoke"))
@@ -594,9 +563,7 @@ async fn an_uncontended_logout_still_reports_plain_success() {
 
 #[test]
 fn a_permanently_unusable_management_uri_is_not_called_retryable() {
-    // The stored management URI is plaintext, so `require_secure` refuses
-    // it - every time, forever. Telling the user to retry `--purge` was
-    // false advice.
+    // `require_secure` refuses a plaintext management URI every time.
     let dir = tempfile::tempdir().unwrap();
     seed_session(dir.path(), "http://legacy.example.invalid", Some(0));
 

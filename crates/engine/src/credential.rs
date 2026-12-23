@@ -1,16 +1,12 @@
 //! Credential supply for the single request channel.
 //!
-//! The engine knows nothing about where a credential comes from, how it is
-//! stored, or which grant produced it. It asks a [`CredentialSource`] for
-//! the bearer value to put on the next request and - when the server
-//! answers HTTP 401 - asks the same source once for a renewed value before
-//! replaying that request. How a credential is obtained, stored, protected
-//! or renewed is entirely the caller's business and stays outside this
-//! crate, along with every protocol name involved.
+//! The engine asks a [`CredentialSource`] for the bearer value to put on the
+//! next request and, when the server answers HTTP 401, asks it once for a
+//! renewed value before replaying that request. How a credential is
+//! obtained, stored or renewed is the caller's business.
 //!
-//! Renewal lives here, in the channel, and nowhere else: a command that
-//! refreshed credentials on its own would be a second, unaudited request
-//! path.
+//! Renewal happens only in the channel: a command that refreshed credentials
+//! on its own would be a second, unaudited request path.
 
 use std::fmt;
 
@@ -20,9 +16,7 @@ use crate::sanitize::REDACTED;
 
 /// What kind of problem a [`CredentialSource`] ran into.
 ///
-/// Deliberately coarse: it is the only classification the engine needs in
-/// order to let a caller pick an exit code, and it names situations rather
-/// than mechanisms.
+/// Coarse: just enough for a caller to pick an exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CredentialFault {
     /// No usable credential could be produced from local state: it is

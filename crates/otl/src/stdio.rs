@@ -1,14 +1,9 @@
 //! Non-panicking stdout/stderr writes.
 //!
-//! `println!`/`eprintln!` panic when a write fails, which turns the routine
-//! case of a script closing the pipe early (`otl ... | head -1`) into exit
-//! code 101 plus a panic message - neither of which is in the public
-//! exit-code table. Every write on a user-visible path goes through this
-//! module instead.
-//!
-//! Broken pipe is treated as normal completion: the reader asked us to
-//! stop, so we stop quietly (no diagnostics, exit code 0), the way
-//! well-behaved Unix filters do.
+//! `println!`/`eprintln!` panic when a write fails, so a closed pipe
+//! (`otl ... | head -1`) would exit 101. Every user-visible write goes
+//! through this module, and a broken pipe is normal completion: quiet,
+//! exit code 0.
 
 use std::io::{self, ErrorKind, Write};
 
@@ -50,13 +45,8 @@ fn write_stdout(
 
 /// Write one line of DIAGNOSTICS to stderr, ignoring any write failure.
 ///
-/// Diagnostics are best-effort by definition: if stderr is closed there is
-/// nowhere left to report that fact, and panicking would replace the real
-/// exit code with 101.
-///
-/// Every diagnostic passes through [`scrub_terminal_controls`] on the way
-/// out. See that function for why the scrub lives HERE rather than at each
-/// place that builds a message.
+/// If stderr is closed there is nowhere left to report that. Every
+/// diagnostic passes through [`scrub_terminal_controls`].
 pub fn write_diagnostic_line(text: &str) {
     let stderr = io::stderr();
     let mut handle = stderr.lock();
@@ -64,44 +54,23 @@ pub fn write_diagnostic_line(text: &str) {
     let _ = handle.flush();
 }
 
-/// Remove everything a terminal would EXECUTE, keeping newlines.
+/// Remove everything a terminal would execute, keeping newlines.
 ///
-/// Diagnostics are assembled from authored prose plus values that came from
-/// somewhere else - a server, a filesystem, a config file - and a terminal
-/// treats some of those bytes as commands rather than text: `ESC ] 52` sets
-/// the system clipboard, `ESC ] 8` forges a hyperlink, others move the
-/// cursor or repaint the screen. None of that belongs in a diagnostic.
+/// Diagnostics interpolate values from servers, files and config, and bytes
+/// such as `ESC ] 52` (set clipboard) are commands to a terminal. Scrubbing
+/// at the sink covers every message.
 ///
-/// The scrub is at the SINK on purpose. Doing it per call site means every
-/// new message that interpolates a foreign value has to remember; putting
-/// it here makes the property hold for every message, present or future.
-///
-/// Newlines survive, because a diagnostic legitimately spans lines (the
-/// export summary lists one failure per line) and collapsing those would
-/// make authored output worse to read. A foreign value could therefore
-/// still introduce a line break, which is why values that must stay on one
-/// line ALSO go through [`crate::text::quote`] at their call site. The two
-/// are layers, not alternatives: this one bounds the damage of forgetting,
-/// that one is precise about a particular value.
-///
-/// Every other hazard [`crate::text::hazard`] knows about goes too. The
-/// match below is exhaustive on purpose: a new category added to that enum
-/// has to be answered here rather than silently falling through to
-/// "forward it".
-///
-/// Note what the answers say about this surface. A diagnostic is prose, so
-/// a removed character needs no visible marker (unlike a table cell, where
-/// `render` substitutes one to keep the width honest). And `Joiner` is
-/// dropped rather than kept, because a diagnostic quotes a NAME - an id, a
-/// path, a title being reported - and two names that render identically
-/// while differing underneath is the problem, not the emoji.
+/// Newlines survive because a diagnostic may span lines; a value that must
+/// stay on one line also goes through [`crate::text::quote`] at its call
+/// site. Every other [`crate::text::hazard`] is removed, without a marker
+/// since diagnostics are prose. `Joiner` is dropped too: a diagnostic quotes
+/// names, and two names that render alike must not differ underneath.
 pub fn scrub_terminal_controls(text: &str) -> String {
     use crate::text::Hazard;
 
     text.chars()
         .filter_map(|c| match crate::text::hazard(c) {
             None => Some(c),
-            // The one hazard that survives, and only this one: see above.
             Some(Hazard::Control) if c == '\n' => Some(c),
             Some(Hazard::Control) => Some(' '),
             Some(Hazard::BidiFormat | Hazard::Invisible | Hazard::Joiner) => None,
@@ -109,20 +78,10 @@ pub fn scrub_terminal_controls(text: &str) -> String {
         .collect()
 }
 
-/// [`scrub_terminal_controls`], and then force the result onto ONE line.
+/// [`scrub_terminal_controls`], and then force the result onto one line.
 ///
-/// For the human renderings that are built as a LIST of lines and joined:
-/// `otl doctor`'s report and every `otl auth` result. There, a foreign value
-/// that arrived with a newline - a profile name out of a config file, an
-/// account name from the server, a path from the environment - must not be
-/// able to add an entry and pose as another line's verdict.
-///
-/// The newline exception in [`scrub_terminal_controls`] exists because an
-/// authored diagnostic legitimately spans lines. That is a property of the
-/// MESSAGE, not of a value inside it, so the surfaces that assemble their own
-/// lines take this instead. Shared rather than copied per surface: the two
-/// that need it reached for it independently, and a second copy is how one of
-/// them ends up without the fold.
+/// For renderings built as a list of lines, such as `otl doctor` and
+/// `otl auth`: a value carrying a newline must not pose as another entry.
 pub fn scrub_to_one_line(text: &str) -> String {
     scrub_terminal_controls(text).replace('\n', " ")
 }
@@ -138,10 +97,7 @@ mod tests {
         let folded = scrub_to_one_line("profile: real\nmethod: forged");
         assert!(!folded.contains('\n'), "{folded:?}");
         assert!(folded.starts_with("profile: real"), "{folded:?}");
-        // And the hazards `scrub_terminal_controls` removes still go, each
-        // the way that function decided: a bidi override is DROPPED (it
-        // occupies no column, so a marker would widen the text) and a
-        // control becomes a space (it usually stands where one belongs).
+        // A bidi override is dropped and a control becomes a space.
         assert_eq!(scrub_to_one_line("a\u{202e}b\u{1b}c"), "ab c");
     }
 
@@ -156,9 +112,6 @@ mod tests {
 
     #[test]
     fn scrubbing_keeps_newlines_so_multi_line_diagnostics_survive() {
-        // The export summary is one failure per line; collapsing it would
-        // make authored output worse, and the per-value `text::quote` is
-        // what keeps a foreign value from introducing a break.
         assert_eq!(
             scrub_terminal_controls("summary:\n  a: reason\n  b: reason"),
             "summary:\n  a: reason\n  b: reason"

@@ -1,8 +1,7 @@
 //! The on-disk IR cache: every rejection path.
 //!
-//! Nothing here touches the real cache directory: every case works on a
-//! `tempfile::TempDir`. Fixtures live in `common/cache.rs`; see that file
-//! for the layout these tests pin.
+//! Every case works on a `tempfile::TempDir`. Fixtures and the pinned layout
+//! live in `common/cache.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -19,7 +18,7 @@ use common::cache::{
     MAGIC,
 };
 
-/// Hostile text in a response field name would land in a column HEADER.
+/// Hostile text in a response field name would land in a column header.
 #[test]
 fn a_cache_with_escapes_in_a_field_name_is_rejected() {
     let (_dir, file) = temp_cache();
@@ -52,11 +51,8 @@ fn field(name: &str, depth: u8, container: FieldContainer) -> FieldSpec {
     }
 }
 
-/// Every way the pre-order encoding can be wrong, because
-/// `api describe` REBUILDS A TREE from it: a list that does not encode one
-/// makes children attach to the wrong parent, and a wrong contract is worse
-/// than no contract. One case per rule in `check_field_nesting`, so a rule
-/// deleted from the validator turns exactly one of these red.
+/// Every way the pre-order encoding can be wrong, since `api describe`
+/// rebuilds a tree from it. One case per rule in `check_field_nesting`.
 #[test]
 fn a_cache_with_invalid_response_field_nesting_is_rejected() {
     let cases: Vec<(&str, Vec<FieldSpec>)> = vec![
@@ -112,17 +108,14 @@ fn a_cache_with_invalid_response_field_nesting_is_rejected() {
     }
 }
 
-/// The other half of the same rule: a legitimately nested table LOADS. A
-/// validator that rejected everything would pass the test above and make
-/// the feature useless.
+/// The other half of the same rule: a legitimately nested table loads.
 #[test]
 fn a_cache_with_valid_response_field_nesting_is_accepted() {
     let (_dir, file) = temp_cache();
     let mut nested = op("things.info", "/api/things.info");
     nested.response_fields = vec![
-        // A field that both LISTS a property and omits others: the shape
-        // `allOf: [$ref Self, {props}]` compiles to, which an earlier
-        // version of this validator refused.
+        // A field that both lists a property and omits others: the shape
+        // `allOf: [$ref Self, {props}]` compiles to.
         FieldSpec {
             children_omitted: true,
             ..field("document", 0, FieldContainer::Object)
@@ -152,14 +145,11 @@ fn a_cache_with_valid_response_field_nesting_is_accepted() {
     assert!(loaded.ops[0].response_fields[2].children_omitted);
 }
 
-/// A table too large for the cache format must fail BEFORE any file is
-/// written: a "successful" sync whose cache the loader then rejects as
-/// oversized would silently never take effect.
+/// A table too large for the cache format fails before any file is written.
 #[test]
 fn an_oversized_table_is_refused_without_writing_anything() {
     let (_dir, file) = temp_cache();
-    // Stay under the operation-count ceiling and blow the BYTE limit
-    // instead: long (but legal) names at the ceiling encode to megabytes.
+    // Under the operation-count ceiling but over the byte limit.
     let filler = "n".repeat(110);
     let ops: Vec<OpSpec> = (0..cache::MAX_CACHED_OPS)
         .map(|index| {
@@ -168,8 +158,7 @@ fn an_oversized_table_is_refused_without_writing_anything() {
         })
         .collect();
     let error = cache::store_at(&file, &ops, &meta()).expect_err("must be refused");
-    // The message names the CAUSE (encoded size) and both numbers, so a
-    // user is not left guessing which limit they hit.
+    // The message names the cause (encoded size) and both numbers.
     let text = error.to_string();
     assert!(text.contains("encodes to"), "unexpected error: {text}");
     assert!(
@@ -314,10 +303,8 @@ fn an_empty_operation_table_is_rejected() {
     assert!(cache::load_at(&file).is_err());
 }
 
-/// The security case: a cache whose operation path escapes the base URL.
-/// `https://host` + `@evil.example/x` is a request to evil.example with
-/// the real host as userinfo - i.e. the bearer token leaves for another
-/// origin. Such a table must never load.
+/// A cache whose operation path escapes the base URL never loads:
+/// `https://host` + `@evil.example/x` sends the bearer token to evil.example.
 #[test]
 fn a_cache_with_a_hostile_operation_path_is_rejected() {
     for path in [
@@ -342,9 +329,8 @@ fn a_cache_with_a_hostile_operation_path_is_rejected() {
     }
 }
 
-/// A valid body followed by extra bytes, with the checksum recomputed over
-/// the whole thing, is not a file this build writes - so it is not trusted,
-/// even though the decoder stops happily at the end of the object.
+/// A valid body followed by extra bytes, checksum recomputed, is not a file
+/// this build writes, so it is not trusted.
 #[test]
 fn trailing_bytes_after_the_body_are_rejected() {
     let (_dir, file) = temp_cache();
@@ -361,9 +347,8 @@ fn trailing_bytes_after_the_body_are_rejected() {
     assert!(error.to_string().contains("trailing"), "{error}");
 }
 
-/// The same-origin remap from the review: both fields are individually
-/// well formed, but the path belongs to another operation, so calling the
-/// harmless one would send the bearer token to the destructive one.
+/// A well-formed path that belongs to another operation is rejected, so a
+/// harmless call cannot reach a destructive endpoint.
 #[test]
 fn a_cache_that_remaps_an_operation_to_another_endpoint_is_rejected() {
     let (_dir, file) = temp_cache();
@@ -446,9 +431,8 @@ fn a_cache_with_a_hostile_provenance_record_is_rejected() {
     }
 }
 
-/// Run `load_at` on another thread so a regression that blocks (a FIFO
-/// opened without a type check) fails this test instead of hanging the
-/// suite forever.
+/// Run `load_at` on another thread so a regression that blocks fails the
+/// test instead of hanging the suite.
 fn load_with_watchdog(file: &Path) -> Result<Option<cache::CachedIr>, cache::CacheError> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let path = file.to_path_buf();
@@ -476,16 +460,15 @@ fn a_cache_that_is_not_a_regular_file_is_refused_without_reading_it() {
     assert!(!error.is_stale(), "{error}");
     assert!(error.to_string().contains("regular file"), "{error}");
 
-    // A symlink to an endless device: `fs::metadata` would follow it and
-    // report length 0, then read until memory ran out.
+    // A symlink to an endless device, which `fs::metadata` would follow.
     let dir = TempDir::new().unwrap();
     let link = dir.path().join("ir-cache.bin");
     std::os::unix::fs::symlink("/dev/zero", &link).unwrap();
     let error = load_with_watchdog(&link).expect_err("a symlink must be refused");
     assert!(error.to_string().contains("regular file"), "{error}");
 
-    // Even a symlink to a perfectly good cache file: the loader only ever
-    // reads the file it wrote, at the path it wrote it.
+    // Even a symlink to a good cache file: the loader reads only the file it
+    // wrote, at the path it wrote it.
     let (_keep, real) = temp_cache();
     cache::store_at(&real, &[op("things.info", "/api/things.info")], &meta()).expect("stores");
     let dir = TempDir::new().unwrap();
@@ -513,10 +496,8 @@ fn a_cache_larger_than_the_limit_is_refused_by_the_read_itself() {
     assert!(error.to_string().contains("larger than"), "{error}");
 }
 
-/// The decode-amplification attack: a cache whose declared operation count
-/// is small in bytes but enormous once decoded. bincode's byte limit does
-/// not stop it, because a minimal `OpSpec` costs six encoded bytes and over
-/// a hundred decoded.
+/// Decode amplification: a minimal `OpSpec` costs six encoded bytes and over
+/// a hundred decoded, so the operation count is capped, not just the bytes.
 #[test]
 fn a_cache_declaring_more_operations_than_allowed_is_refused() {
     let (_dir, file) = temp_cache();
@@ -526,7 +507,7 @@ fn a_cache_declaring_more_operations_than_allowed_is_refused() {
             op(&name, &format!("/api/{name}"))
         })
         .collect();
-    // Well inside the byte limit - the count is what has to stop it.
+    // Well inside the byte limit: the count has to stop it.
     write_raw(
         &file,
         MAGIC,
@@ -544,9 +525,8 @@ fn a_cache_declaring_more_operations_than_allowed_is_refused() {
     assert!(error.to_string().contains("operations"), "{error}");
 }
 
-/// The same amplification through a single operation's parameter list,
-/// which the element count alone would not catch: the decoded footprint is
-/// what stops it.
+/// The same amplification through one operation's parameter list, stopped
+/// by the decoded footprint.
 #[test]
 fn a_cache_whose_operations_decode_to_too_much_memory_is_refused() {
     let (_dir, file) = temp_cache();
@@ -582,15 +562,8 @@ fn a_cache_whose_operations_decode_to_too_much_memory_is_refused() {
     assert!(!error.is_stale(), "{error}");
 }
 
-/// The construction that broke the previous bound: many enum containers
-/// just past the point where serde's reservation logic stops capping and
-/// starts doubling. Each one costs ~44 KiB of input and ~2 MiB of heap, so
-/// a body well under the file limit could reach tens of megabytes before
-/// anything measured it.
-///
-/// It is now refused by the per-record size limit, which is the point of
-/// framing the table: an operation only has one record's worth of bytes to
-/// declare its contents with.
+/// Many enum containers just past serde's reservation cap, each ~44 KiB of
+/// input and ~2 MiB of heap, are refused by the per-record size limit.
 #[test]
 fn an_operation_packed_with_enum_containers_is_refused() {
     let (_dir, file) = temp_cache();
@@ -613,14 +586,12 @@ fn an_operation_packed_with_enum_containers_is_refused() {
         .collect::<Vec<_>>()
         .into();
 
-    // The write path refuses it outright (here at the semantic enum cap,
-    // which comes first) and leaves no file behind.
+    // The write path refuses it at the enum cap and leaves no file behind.
     let error = cache::store_at(&file, &[fat.clone()], &meta()).expect_err("must be refused");
     assert!(!file.exists(), "a rejected table was written: {error}");
 
-    // The load path is the one that matters, because a hostile cache never
-    // went through the write path. Framed by hand, the operation's record
-    // is far past the per-record limit...
+    // A hostile cache skips the write path. Framed by hand, the record is
+    // far past the per-record limit...
     let framed = frame(&Body {
         meta: meta(),
         ops: vec![fat],
@@ -632,10 +603,8 @@ fn an_operation_packed_with_enum_containers_is_refused() {
     );
     write_body(&file, MAGIC, FORMAT_VERSION, &framed);
 
-    // ...so it is refused by the framing, before a byte of it is decoded
-    // and long before anything could be allocated for those containers -
-    // and the message says WHICH operation and why, the same way the write
-    // path does, rather than "a record is too big".
+    // ...so the framing refuses it before decoding, naming the operation
+    // and why, as the write path does.
     let error = cache::load_at(&file).expect_err("must be refused");
     assert!(!error.is_stale(), "{error}");
     let text = format!("{error} {}", error.remedy());
@@ -650,9 +619,8 @@ fn an_operation_packed_with_enum_containers_is_refused() {
     );
 }
 
-/// A record may not lie about its own length: the framing checks it
-/// against the limit AND against the bytes that actually remain, before
-/// anything is allocated or decoded.
+/// A record may not lie about its length: the framing checks it against the
+/// limit and against the bytes that remain, before decoding.
 #[test]
 fn a_record_that_lies_about_its_length_is_refused() {
     let (_dir, file) = temp_cache();
@@ -681,9 +649,8 @@ fn a_record_that_lies_about_its_length_is_refused() {
     assert!(cache::load_at(&file).is_err());
 }
 
-/// A short body that declares thousands of operations must be refused on
-/// the spot, not reserved for: the count is checked against the bytes that
-/// remain, not against the format's maximum.
+/// A short body that declares thousands of operations is refused, not
+/// reserved for: the count is checked against the bytes that remain.
 #[test]
 fn a_short_body_cannot_declare_a_huge_operation_count() {
     let (_dir, file) = temp_cache();
@@ -703,9 +670,7 @@ fn a_short_body_cannot_declare_a_huge_operation_count() {
     }
 }
 
-/// `store_at` must not accept metadata that `load_at` would reject as
-/// stale: writing a cache that the next command discards is the same
-/// broken promise as writing an oversized one.
+/// `store_at` refuses metadata that `load_at` would reject as stale.
 #[test]
 fn storing_metadata_from_another_build_is_refused() {
     let (_dir, file) = temp_cache();
@@ -728,9 +693,8 @@ fn storing_metadata_from_another_build_is_refused() {
     }
 }
 
-/// Each resource limit has to say WHICH limit was hit, with the actual
-/// number, and point somewhere useful. "Too big" with the wrong cause
-/// sends the user looking in the wrong place.
+/// Each resource limit names which limit was hit, the actual number, and a
+/// remedy.
 #[test]
 fn each_resource_limit_reports_its_own_cause_and_remedy() {
     let (_dir, file) = temp_cache();
@@ -748,8 +712,8 @@ fn each_resource_limit_reports_its_own_cause_and_remedy() {
     assert!(text.contains(&cache::MAX_CACHED_OPS.to_string()), "{text}");
     assert!(text.contains("operations you need"), "no remedy: {text}");
 
-    // One operation too large: names THAT operation, and its remedy talks
-    // about parameters rather than about the document's size.
+    // One operation too large: names that operation, and its remedy is
+    // about parameters, not the document's size.
     let mut fat = op("things.big", "/api/things.big");
     fat.params = (0..4000)
         .map(|index| ParamSpec {

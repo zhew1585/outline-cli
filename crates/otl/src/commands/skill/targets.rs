@@ -1,29 +1,14 @@
 //! Where the agent skill is installed, and what is installed there.
 //!
-//! Two rules shape this module, and both are about not inventing state.
-//!
-//! 1. **Only existing agent homes are written to.** `~/.claude` is created
-//!    by Claude Code, `~/.codex` by Codex; creating one here would leave a
-//!    directory tree for an agent the user does not run, and the next
-//!    `otl doctor` would then report a skill nobody can use. So the default
-//!    target list is derived from what is already on the machine, and when
-//!    nothing is, the command says so instead of guessing.
-//! 2. **What is already installed is inspected, never assumed.** An
-//!    installed copy is a plain file a user may have edited, replaced with
-//!    a symlink, or filled with a different skill entirely. Each of those
-//!    is a distinct answer here, because they have distinct remedies.
-//!
-//! Paths go through `directories`, never through a hand-built `$HOME/...`
-//! string - the same rule the credential paths follow.
+//! Only agent homes that already exist are default targets, so no directory
+//! is created for an agent the user does not run. An installed copy is
+//! inspected rather than assumed, since a user may have edited, replaced or
+//! linked it. Home paths come from `directories`, not a hand-built `$HOME`.
 
 use std::env;
 use std::path::{Path, PathBuf};
 
-/// Environment variable that overrides the skills directory.
-///
-/// One directory, not a list: it exists so a container with an unusual
-/// layout - and every test in this repository - can point the install
-/// somewhere else without touching `HOME`.
+/// Environment variable naming the one skills directory to use instead.
 pub const ENV_SKILL_DIR: &str = "OUTLINE_SKILL_DIR";
 
 /// File name every agent looks for inside a skill directory.
@@ -34,19 +19,15 @@ const SKILLS_DIR_NAME: &str = "skills";
 
 /// Agent homes under the user's home directory, and the agent each serves.
 ///
-/// Ordered as they are reported. `.agents` is last because it is the
-/// convention several tools share rather than one tool's own directory.
+/// Ordered as they are reported.
 const AGENT_HOMES: &[(&str, &str)] = &[
     (".claude", "Claude Code"),
     (".codex", "Codex"),
     (".agents", "agent-agnostic"),
 ];
 
-/// Largest installed copy that will be read back for comparison.
-///
-/// An installed copy is authored by this CLI, so anything remotely this
-/// size is not one - and a `SKILL.md` that is really a multi-gigabyte file
-/// must not be read into memory to find out.
+/// Largest installed copy that will be read back for comparison; anything
+/// bigger is not one this CLI wrote.
 const MAX_INSTALLED_BYTES: u64 = 1 << 20;
 
 /// Why a skills directory is a target.
@@ -94,14 +75,9 @@ impl Target {
 
 /// Every skills directory this machine should hold the document in.
 ///
-/// An explicit directory - from `--dir` or [`ENV_SKILL_DIR`] - is the whole
-/// answer: someone who names a directory is not also asking for two others.
-/// Otherwise every agent home that already exists is a target, so one
-/// `otl skill install` covers the agents actually installed here.
-///
-/// An empty list is a legitimate answer, and its meaning depends on the
-/// caller: for `otl skill install` it is a usage error naming `--dir`, for
-/// `otl doctor` it is a check with nothing to report.
+/// An explicit directory, from `--dir` or [`ENV_SKILL_DIR`], is the whole
+/// answer. Otherwise every agent home that already exists is a target. The
+/// list may be empty.
 pub fn resolve(explicit: Option<&Path>) -> Vec<Target> {
     if let Some(dir) = explicit {
         return vec![Target {
@@ -151,28 +127,16 @@ pub enum Installed {
     },
     /// A `SKILL.md` belonging to some other skill.
     Foreign { name: Option<String> },
-    /// Nothing usable is there, and `reason` is a full sentence INCLUDING
-    /// its own remedy - which differs case by case, so a single suffix
-    /// appended by the caller would be wrong for most of them.
-    ///
-    /// Never written to, not even with `--force`: every case here is a
-    /// situation to look at rather than to overwrite, and following a
-    /// symlink with a write is how an install becomes a write elsewhere.
+    /// Nothing usable is there. `reason` is a full sentence including its
+    /// own remedy. Never written to, not even with `--force`.
     Unusable { reason: String },
 }
 
 /// Examine the copy installed at one target, and the path leading to it.
 ///
-/// Three things are checked, in the order a caller can act on them: the
-/// skills directory it was pointed at, the directory this skill owns, and
-/// the document. Each uses `symlink_metadata`, never `metadata`: a symlink
-/// must be REPORTED rather than resolved and then written through.
-///
-/// The asymmetry between the two directories is deliberate. The skills root
-/// may be a symlink - it is the directory the user named or the one an
-/// agent created, and pointing it at a dotfiles checkout is a normal thing
-/// to do. `<root>/<skill>` is a directory this command creates and owns, so
-/// a symlink there redirects a write this command believes is local.
+/// Checks the skills root, the directory this skill owns, and the
+/// document, in that order. The root may be a symlink; below it a symlink is
+/// reported rather than followed, since this command creates those paths.
 pub fn inspect(target: &Target) -> Installed {
     if let Some(problem) = examine_root(&target.root) {
         return problem;
@@ -187,8 +151,7 @@ pub fn inspect(target: &Target) -> Installed {
 /// it can exist.
 fn examine_root(root: &Path) -> Option<Installed> {
     match std::fs::metadata(root) {
-        // Absent is fine: the install creates it inside an existing agent
-        // home, and `--dir` may legitimately name a directory to be made.
+        // Absent is fine: the install creates it.
         Err(_) => None,
         Ok(meta) if meta.is_dir() => None,
         Ok(_) => Some(Installed::Unusable {
@@ -228,8 +191,7 @@ fn examine_file(path: &Path) -> Installed {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Installed::Absent,
-        // `kind()`, not the error: the raw form carries a platform errno
-        // number that means nothing to the reader of a report.
+        // `kind()` rather than the raw error, which carries an errno.
         Err(error) => {
             return Installed::Unusable {
                 reason: format!(
@@ -271,15 +233,9 @@ fn examine_file(path: &Path) -> Installed {
 
 /// One top-level frontmatter value of a skill document.
 ///
-/// The authoring side of this rule is in `build.rs`, and both halves read
-/// only UNINDENTED lines of the leading fenced block: a nested `metadata:`
-/// entry called `version` must not be able to answer for the document.
-///
-/// The value is SANITIZED, because for an installed copy it is foreign text
-/// that reaches a report: the same rule as every other name this CLI echoes
-/// (control characters replaced, length capped). Nothing is lost for a
-/// document this CLI wrote - `build.rs` accepts neither in its own
-/// frontmatter.
+/// Like `build.rs`, it reads only unindented lines of the leading fenced
+/// block, so a nested `version` cannot answer for the document. The value is
+/// sanitized, since an installed copy is foreign text.
 pub fn frontmatter_value(document: &str, key: &str) -> Option<String> {
     let mut lines = document.lines();
     if lines.next()? != FRONTMATTER_FENCE {
@@ -423,8 +379,7 @@ mod tests {
         );
     }
 
-    /// A symlink at the document's path is reported as unusable rather than
-    /// resolved: writing through it is how a link becomes a write anywhere.
+    /// A symlink at the document's path is unusable, not resolved.
     #[test]
     fn a_symlink_is_never_treated_as_an_installed_copy() {
         let dir = tempfile::tempdir().unwrap();

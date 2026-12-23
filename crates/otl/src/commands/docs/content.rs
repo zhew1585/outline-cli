@@ -1,39 +1,15 @@
-//! Reading document bodies from stdin or a file.
+//! Reading document bodies from stdin or a file, for `otl docs create` and
+//! `otl docs update`.
 //!
-//! `otl docs create` and `otl docs update` both take markdown from the same
-//! two places, with the same rules, so both use this module:
+//! - `--file PATH` wins and stdin is not touched: whether a redirected stdin
+//!   holds anything cannot be known without reading it, which could block.
+//! - otherwise a non-terminal stdin is read to the end;
+//! - a terminal stdin means no body was supplied. Nothing blocks on a human.
 //!
-//! - `--file PATH` reads that file, and standard input is not touched at
-//!   all. Precedence rather than a conflict error on purpose: whether a
-//!   redirected stdin actually HOLDS anything cannot be known without
-//!   reading it, and reading it could block forever on a pipe that never
-//!   closes. A script whose stdin happens to be `/dev/null` must not fail
-//!   for using `--file`, so `--file` simply wins (and says so in its help).
-//! - otherwise, a stdin that is NOT a terminal is read to the end (this is
-//!   the `cat notes.md | otl docs create` case);
-//! - a stdin that IS a terminal means "no body was supplied". The command
-//!   never blocks waiting for a human to type a document.
-//!
-//! Both sources also go through [`super::frontmatter`]: a body that opens
-//! with the block `otl docs export` writes has it removed here, once, so no
-//! write command can push this CLI's own metadata into a document as text.
-//! What the block SAID is kept on the [`Body`] for `update` to act on.
-//!
-//! A source that yields nothing but whitespace also counts as "no body".
-//! That test runs on the body AFTER the block is removed, so a file holding
-//! nothing but frontmatter is "no body" - which is what makes `otl docs
-//! update <id> --title X --file meta.md` a title change rather than an
-//! attempt to store a metadata block.
-//! That matters in both directions: `otl docs update <id> --title X` run
-//! from a script (where stdin is `/dev/null` or closed) must not be read as
-//! "replace the document with nothing", and an accidental `| otl docs
-//! create` with no input must not store a blank document. Genuinely
-//! blanking a body is possible, but only by spelling it out through `otl
-//! api documents.update id=<id> text=`.
-//!
-//! Both sources are capped: the body is held in memory and copied into a
-//! JSON request, so an unbounded read would be an out-of-memory abort
-//! instead of a clean usage error.
+//! An `otl docs export` frontmatter block is removed here (see
+//! [`super::frontmatter`]) and kept on the [`Body`]. A source that is blank
+//! after that counts as no body, so a script with an empty stdin cannot
+//! blank a document by accident. Both sources are size-capped.
 
 use std::fs::File;
 use std::io::{IsTerminal, Read};
@@ -47,9 +23,8 @@ use super::frontmatter::{self, FrontMatter};
 
 /// Maximum accepted size of a document body, in bytes.
 ///
-/// The same order of magnitude as the `--body` cap in `otl api`. Outline
-/// enforces its own (smaller) limit server-side; this one exists purely so
-/// that a huge or endless input fails as a usage error.
+/// Outline enforces its own smaller limit; this one makes a huge or endless
+/// input a usage error instead of an out-of-memory abort.
 pub const MAX_CONTENT_BYTES: u64 = 8 * 1024 * 1024;
 
 /// Where a document body came from, for error messages.
@@ -101,11 +76,8 @@ fn read_with_stdin_tty(file: Option<&Path>, stdin_is_tty: bool) -> Result<Option
     Ok(supplied(read_stdin()?, Origin::Stdin))
 }
 
-/// Wrap read text as a body, unless it is blank (see the module docs).
-///
-/// The frontmatter block comes off BEFORE the blankness test, so a file
-/// that is nothing but a block reads as "no body" rather than as a body
-/// made of metadata.
+/// Wrap read text as a body, unless it is blank once any frontmatter block
+/// is removed.
 fn supplied(text: String, origin: Origin) -> Option<Body> {
     let (front, body) = frontmatter::split(&text);
     let text = body.to_string();
@@ -123,9 +95,8 @@ fn read_file(path: &Path) -> Result<String, CliError> {
         |error: std::io::Error| CliError::usage(anyhow!("cannot read {show:?}: {}", error.kind()));
     let file = File::open(path).map_err(io_error)?;
     let metadata = file.metadata().map_err(io_error)?;
-    // Cheap rejection first, then a bounded read: a file that grows between
-    // the two - or whose reported size is meaningless, such as a fifo -
-    // still cannot exhaust memory.
+    // Cheap rejection first, then a bounded read, which also covers a file
+    // that grows or a fifo.
     if metadata.is_file() && metadata.len() > MAX_CONTENT_BYTES {
         return Err(too_large(Origin::File));
     }
@@ -260,8 +231,7 @@ mod tests {
 
     #[test]
     fn an_exported_files_frontmatter_is_removed_and_remembered() {
-        // The round trip this feature exists for: what `otl docs export`
-        // wrote must not come back as document text.
+        // What `otl docs export` wrote must not come back as document text.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("doc.md");
         std::fs::write(

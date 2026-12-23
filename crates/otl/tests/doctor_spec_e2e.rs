@@ -1,16 +1,10 @@
-//! End-to-end `otl doctor`: the SPEC half.
-//!
-//! Which operation table this binary dispatches from, and how it differs
-//! from the online API description: operations that are missing here,
-//! operations the document no longer declares, and operations it marks
-//! deprecated. The environment half - config, credentials, reachability - is
+//! End-to-end `otl doctor`: the spec half (the operation table in use, and
+//! how it differs from the online API description). The environment half is
 //! `doctor_e2e.rs`.
 //!
-//! The rule every case here is really about: a spec finding is a WARNING,
-//! because the CLI keeps dispatching from its local table and the
-//! environment still works. The one exception is a `--spec-url` this CLI
-//! will not fetch, which is the invocation being wrong rather than a third
-//! party failing.
+//! A spec finding is a warning, because the CLI keeps dispatching from its
+//! local table. The exception is a `--spec-url` this CLI will not fetch,
+//! which is a usage error.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -20,10 +14,9 @@ mod common;
 use common::doctor::{check, deprecated_document, document, hits, instance, parse, run};
 use common::doctor::{spec_host, Env, DEAD, KNOWN_OP, NEW_OP, SPEC_PATH};
 
-/// An operation the online API declares and this build
-/// does not is reported by name, with the command that fixes it. The
-/// instance is deliberately unreachable, so this also shows the online
-/// comparison still runs when the instance check has already failed.
+/// An operation the online API declares and this build does not is reported
+/// by name, with the command that fixes it. The instance is unreachable, so
+/// this also shows the comparison runs after the instance check failed.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_online_comparison_names_missing_and_withdrawn_operations() {
     let specs = spec_host(document(&[KNOWN_OP, NEW_OP])).await;
@@ -53,8 +46,7 @@ async fn the_online_comparison_names_missing_and_withdrawn_operations() {
     assert_eq!(hits(&specs).await, 1, "one document fetch, no more");
 }
 
-/// An operation the online API marks deprecated and this
-/// build still offers.
+/// An operation the online API marks deprecated and this build still offers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deprecated_operation_this_build_still_offers_is_reported() {
     let specs = spec_host(deprecated_document()).await;
@@ -76,9 +68,7 @@ async fn a_deprecated_operation_this_build_still_offers_is_reported() {
     assert_eq!(online["status"], Value::from("warn"));
 }
 
-/// A spec host that cannot be reached is a WARNING: the CLI dispatches from
-/// its local table, so the environment still works. The exit code must not
-/// come from a third-party host.
+/// A spec host that cannot be reached is a warning, never the exit code.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreachable_spec_source_is_a_warning_and_not_the_exit_code() {
     let api = instance(200).await;
@@ -96,8 +86,7 @@ async fn an_unreachable_spec_source_is_a_warning_and_not_the_exit_code() {
     assert_eq!(online["status"], Value::from("warn"), "{online}");
     assert_eq!(online["checked"], Value::from(false));
     assert_eq!(report["healthy"], Value::from(true));
-    // The message talks about the spec source, never about the API key or
-    // the instance URL, neither of which is involved in fetching a document.
+    // Neither the API key nor the instance URL is involved in the fetch.
     let detail = online["detail"].to_string();
     assert!(!detail.contains("OUTLINE_API_KEY"), "{detail}");
     assert!(!detail.contains("OUTLINE_URL"), "{detail}");
@@ -105,12 +94,6 @@ async fn an_unreachable_spec_source_is_a_warning_and_not_the_exit_code() {
 
 /// A document whose operation name carries terminal escapes is refused, and
 /// nothing it contained reaches either stream as an executable byte.
-///
-/// Three layers already close this: the compiler rejects the name, the
-/// rejection renders it with `Debug` (which escapes control characters as
-/// text), and `doctor`'s own rendering scrubs at the sink. This is the
-/// regression guard over all three - a change that echoed the name raw
-/// would fail here.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_document_is_refused_and_nothing_executable_is_printed() {
     // The escapes are written as JSON escapes, so the document the server
@@ -148,9 +131,8 @@ async fn a_hostile_document_is_refused_and_nothing_executable_is_printed() {
     }
 }
 
-/// A cache that cannot be used is documented as NOT an error: the CLI
-/// discards it and falls back to the spec built into the binary. `doctor`
-/// must therefore warn, name the remedy, and still exit 0.
+/// A cache that cannot be used is discarded for the built-in spec, so
+/// `doctor` warns, names the remedy, and still exits 0.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_spec_cache_is_a_warning_and_the_built_in_table_is_used() {
     let api = instance(200).await;
@@ -180,10 +162,8 @@ async fn a_damaged_spec_cache_is_a_warning_and_the_built_in_table_is_used() {
     assert!(stderr.contains("spec cache"), "{stderr}");
 }
 
-/// A `--spec-url` the fetch channel refuses locally is the INVOCATION being
-/// wrong, not a third party failing: exit 2, like `otl spec sync` gives the
-/// same mistake. A spec host that is merely unreachable stays a warning
-/// (`an_unreachable_spec_source_is_a_warning_and_not_the_exit_code`).
+/// A `--spec-url` the fetch channel refuses locally is a usage error: exit 2,
+/// as `otl spec sync` gives for the same mistake.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invalid_spec_url_is_a_usage_problem_not_a_warning() {
     let api = instance(200).await;

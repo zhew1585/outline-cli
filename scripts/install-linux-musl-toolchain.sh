@@ -1,27 +1,17 @@
 #!/usr/bin/env bash
 # Install everything a Linux release build of `otl` needs to target
-# x86_64-unknown-linux-musl (the statically linked artifact we ship, see
-# dist-workspace.toml `targets`).
+# x86_64-unknown-linux-musl (see dist-workspace.toml `targets`).
 #
-# Single source of truth for that package list. Both callers use it:
-#   * .github/build-setup/release-build-setup.yml - the steps cargo-dist
-#     injects into its own `build-local-artifacts` job, i.e. the release
-#     build itself;
-#   * .github/workflows/binary-size.yml - the pre-merge musl build, which is
-#     what proves the release build will work before anyone tags.
-# So the release path and the path that exercises it cannot drift apart.
+# Shared by .github/build-setup/release-build-setup.yml (the release build)
+# and .github/workflows/binary-size.yml (the pre-merge musl build), so the
+# two cannot drift apart.
 #
-# Why a C toolchain is needed at all: the TLS stack is rustls, whose crypto
-# provider is aws-lc-rs -> aws-lc-sys, which compiles C. Building for a
-# different libc than the host's therefore needs a musl-targeting C
-# compiler. `musl-tools` provides `musl-gcc`, which the `cc` crate selects
-# automatically for `*-linux-musl` targets; `cmake` drives aws-lc-sys's
-# build; `libclang` backs bindgen on the fallback path where none of
-# aws-lc-sys's pre-generated bindings match the target.
+# aws-lc-sys (rustls's crypto provider) compiles C, so a musl target needs
+# `musl-gcc` (from musl-tools, picked up by the `cc` crate), `cmake`, and
+# `libclang` for bindgen when no pre-generated binding matches the target.
 #
-# Debian/Ubuntu only, and intended for CI. `--yes` is not optional: a
-# GitHub Actions `run:` step has stdin on /dev/null, so apt's "Do you want
-# to continue?" prompt would read EOF and abort.
+# Debian/Ubuntu CI only. `--yes` is required: a GitHub Actions step has stdin
+# on /dev/null, so apt's prompt would read EOF and abort.
 set -euo pipefail
 
 # Rust target triple this toolchain is for.

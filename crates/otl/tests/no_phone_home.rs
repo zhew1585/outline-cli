@@ -1,9 +1,5 @@
-//! The CLI never reaches the network on its own.
-//!
-//! No update check, no spec check, no telemetry - a request happens only
-//! because the user asked for one. Fetching a spec is the one non-API
-//! network call in the codebase, so the guard here is about keeping it
-//! confined to the one command that owns it.
+//! The CLI never reaches the network on its own: no update check, no spec
+//! check, no telemetry. A request happens only because the user asked.
 //!
 //! Two layers:
 //!
@@ -16,41 +12,18 @@
 //! 2. a behavioural check that a local command completes with every
 //!    outbound connection pointed at a dead proxy.
 //!
-//! # What this is, and what it is not
-//!
-//! These are REGRESSION GUARDS over this codebase's source text, not a
-//! proof that no request can be made. A string scan does not parse Rust:
-//! a request expressed in a form none of the patterns below name - a
-//! renamed import, a macro, a subprocess, a dependency doing it on our
-//! behalf - would pass. What the guards do guarantee is that the shapes
-//! this codebase actually uses cannot be added silently: a new send site,
-//! a new public entry point in the fetch module, a raw socket, or a NAMED
-//! HTTP/TLS crate (the list in `FORBIDDEN_CRATES`, which is the set worth
-//! naming today rather than every client that exists) appearing in a
-//! manifest or in `Cargo.lock` all fail here. Adding one means editing
-//! this file - which is the review these tests stand in for.
+//! These are regression guards over source text, not a proof: a string scan
+//! does not parse Rust, so a renamed import, a macro or a subprocess would
+//! pass. They stop the shapes this codebase uses from being added silently.
 //!
 //! # The third channel
 //!
-//! The rule below names two channels; there are three, and the third is
-//! the documented exception rather than an oversight. RFC 6749 token,
-//! RFC 7591/7592 registration and RFC 7009 revocation requests cannot go
-//! through the engine's authenticated channel - they carry no bearer token,
-//! they are form-encoded rather than JSON, they are not described by the
-//! OpenAPI spec the engine dispatches from, and the whole point of one of
-//! them is to obtain the credential the engine would need. So `otl::auth`
-//! has its own HTTP client, and the rules below confine it the same way:
-//!
-//! - exactly ONE `.send()` in the crate (`auth/endpoint.rs`), so every
-//!   OAuth request is subject to the same TLS check, the same
-//!   `redirect::Policy::none()`, and the same error scrubbing;
-//! - other `auth` modules may NAME `reqwest` (a `&Client` parameter, a
-//!   `Url` parse) but cannot send, which is what the send-site rule
-//!   enforces and what makes the wider `reqwest` allowlist safe.
-//!
-//! The invariant they support (not replace), as amended by the paragraph
-//! above: every outbound request goes through one of the three channels,
-//! and only a command the user typed causes one.
+//! Besides the engine's two channels, `otl::auth` has its own HTTP client:
+//! OAuth token, registration and revocation requests are form-encoded, carry
+//! no bearer token and are not in the OpenAPI spec. Exactly one `.send()`
+//! (`auth/endpoint.rs`) applies the TLS check, `redirect::Policy::none()`
+//! and error scrubbing to every one of them. Other `auth` modules may name
+//! `reqwest` but cannot send.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -133,12 +106,9 @@ const CONFINED: &[Confined] = &[
         ],
         why: "the upstream spec source may only be read by the sync command",
     },
-    // The HTTP stack itself is confined, not just the shapes of a call.
-    // `.send()` alone was too weak a guard: `reqwest::blocking::get(url)`,
-    // `Client::execute(request)`, or a `.send()` split across lines all
-    // pass it. Naming the CRATE catches every form of every API it has,
-    // and reaching for a different HTTP client or a raw socket means
-    // adding a dependency, which the rules below also catch.
+    // The HTTP stack itself is confined: naming the crate catches every form
+    // of every API it has, where `.send()` alone would miss
+    // `reqwest::blocking::get(url)` or a call split across lines.
     Confined {
         needle: "reqwest",
         allowed: &[
@@ -151,10 +121,8 @@ const CONFINED: &[Confined] = &[
             // One doc comment explaining why transport errors are not
             // printed; no code.
             "crates/otl/src/exit.rs",
-            // The OAuth channel (see "The third channel" above). These
-            // modules name `reqwest` - a `&Client` they were handed, a
-            // `Url` they parse - but only `endpoint.rs` may send, which the
-            // next rule is what actually enforces.
+            // The OAuth channel (see "The third channel" above). Only
+            // `endpoint.rs` may send, which the next rule enforces.
             "crates/otl/src/auth/endpoint.rs",
             "crates/otl/src/auth/metadata.rs",
             "crates/otl/src/auth/oauth.rs",
@@ -176,35 +144,19 @@ const CONFINED: &[Confined] = &[
         allowed: &[
             "crates/engine/src/client.rs",
             "crates/engine/src/fetch.rs",
-            // The OAuth channel's single send site. This is the rule that
-            // makes the `reqwest` allowlist above safe to be as wide as it
-            // is: a new OAuth request has to go through this one function,
-            // which applies the TLS check, disables redirects and scrubs
-            // the error - or fail here.
+            // The OAuth channel's single send site, which keeps the wide
+            // `reqwest` allowlist above safe.
             "crates/otl/src/auth/endpoint.rs",
         ],
         why: "all HTTP goes through one of the three channels: the \
               authenticated request channel, the plain-document fetch, and \
               the OAuth endpoint channel",
     },
-    // Sockets. The OAuth redirect (RFC 8252) is caught on a loopback
-    // listener, which is INBOUND: it originates no request and reaches no
-    // remote host, so it is not the thing these rules exist to stop. It is
-    // still confined, to the two modules that implement that one flow, so a
-    // socket cannot appear anywhere else under cover of "the callback
-    // server does it too".
-    //
-    // `TcpStream` is allowed in the same two files for two reasons: the
-    // server reads the accepted connection (a stream is what `accept`
-    // returns), and their `#[cfg(test)]` harnesses dial the listener to
-    // reproduce the byte-trickle and slot-exhaustion attacks.
-    //
-    // The send-site rule above does NOT bound these: a `TcpStream` has no
-    // `.send()`, so nothing there constrains an outbound `connect`. The
-    // backstop is `every_outbound_connect_is_to_the_loopback_callback`
-    // below, which requires every `TcpStream::connect` to name
-    // `CALLBACK_HOST` - plus the file confinement here, which keeps the
-    // question to two modules.
+    // Sockets. The OAuth redirect (RFC 8252) is caught on an inbound
+    // loopback listener, confined to the two modules of that flow.
+    // `TcpStream` is allowed there because `accept` returns one and their
+    // test harnesses dial the listener. Outbound `connect` is bounded by
+    // `every_outbound_connect_is_to_the_loopback_callback` below.
     Confined {
         needle: "std::net",
         allowed: &[
@@ -269,17 +221,9 @@ const LOOPBACK_HOST_CONST: &str = "CALLBACK_HOST";
 
 #[test]
 fn every_outbound_connect_is_to_the_loopback_callback() {
-    // Relaxing `std::net`/`TcpStream` for the OAuth redirect flow opened a
-    // hole the other rules do not close: `accept()` is inbound, but
-    // `TcpStream::connect` is outbound and has no `.send()` for the send-site
-    // rule to count. So it gets its own rule, and it is a rule about the
-    // ARGUMENT rather than the file: a connect may only aim at the loopback
-    // callback constant.
-    //
-    // Every current call is a test harness dialling its own listener. The
-    // rule is written so that a runtime one would have to name the same
-    // constant, which is a loopback IP literal (never the NAME `localhost`,
-    // which a resolver can point elsewhere - see `auth::transport`).
+    // `TcpStream::connect` is outbound and has no `.send()` to count, so the
+    // rule is about its argument: it may only aim at the loopback callback
+    // constant, an IP literal rather than `localhost` (see `auth::transport`).
     let mut offenders = Vec::new();
     for (path, source) in runtime_sources() {
         for (index, line) in source.lines().enumerate() {
@@ -302,7 +246,7 @@ fn every_outbound_connect_is_to_the_loopback_callback() {
         offenders.join("\n")
     );
 
-    // Not vacuous: there ARE connects, and the constant they name really is
+    // Not vacuous: there are connects, and the constant they name really is
     // a loopback address rather than a hostname.
     let connects: usize = runtime_sources()
         .iter()
@@ -372,7 +316,7 @@ const FORBIDDEN_CRATES: &[&str] = &[
 ];
 
 /// Crates that legitimately appear in `Cargo.lock` because reqwest brings
-/// them, but that this workspace must not depend on DIRECTLY.
+/// them, but that this workspace must not depend on directly.
 ///
 /// A lock-file scan cannot tell "pulled in by reqwest" from "used by us",
 /// so the distinction is made where it is visible: our own manifests.
@@ -387,24 +331,17 @@ const INDIRECT_ONLY_CRATES: &[&str] = &["hyper", "rustls", "h2", "tokio-rustls"]
 /// hyper = "1"                      # inline
 /// "hyper" = "1"                    # inline, quoted key (also 'hyper')
 /// [dependencies.hyper]             # table (also [target."...".dependencies.hyper])
-/// h = { package = "hyper", ... }   # renamed - the KEY says nothing
+/// h = { package = "hyper", ... }   # renamed - the key says nothing
 /// ```
 ///
-/// The renamed form is why this cannot just look at keys: `package = "..."`
-/// is what actually pulls the crate in, whatever the key is called. A
-/// feature string inside an array (`"rustls"` in reqwest's own feature
-/// list) is none of these and must keep passing - choosing the TLS backend
-/// that way is the point.
+/// A feature string inside an array (`"rustls"` in reqwest's own feature
+/// list) is none of these and must keep passing.
 fn is_dependency_declaration(line: &str, crate_name: &str) -> bool {
-    // Comments are not declarations. The caller filters them too; doing it
-    // here as well means this function is correct on its own, which is
-    // what its unit test then actually establishes.
+    // Comments are not declarations. The caller filters them too.
     if line.trim_start().starts_with('#') {
         return false;
     }
-    // Quotes are stripped wherever they appear in the key: `"hyper"` and
-    // `"hyper".workspace` are both this crate, and a crate name can never
-    // contain a quote itself.
+    // Quotes are stripped anywhere in the key: a crate name never has one.
     let key: String = line
         .split('=')
         .next()
@@ -440,18 +377,12 @@ fn is_dependency_declaration(line: &str, crate_name: &str) -> bool {
     inline || table || renamed
 }
 
-/// No new dependency may bring a second HTTP stack or TLS client in
-/// through the back door, which would make the source rules above moot.
+/// No dependency may bring in a second HTTP stack or TLS client, which
+/// would make the source rules above moot.
 ///
-/// Every manifest in the workspace is checked, not just the root one - a
-/// member crate can declare its own dependencies - and so is `Cargo.lock`,
-/// which is where anything that actually got resolved shows up, including
-/// transitively.
-///
-/// Limits: the forbidden list is the set of stacks worth naming today, not
-/// every HTTP client that exists. A crate nobody listed here would pass -
-/// but it would still have to appear in a manifest diff, and its use would
-/// still have to get past the source rules above.
+/// Every workspace manifest is checked, and `Cargo.lock` for anything
+/// resolved transitively. The forbidden list names today's stacks, not
+/// every HTTP client that exists.
 #[test]
 fn no_second_http_stack_reaches_the_dependency_graph() {
     let root = workspace_root();
@@ -477,15 +408,6 @@ fn no_second_http_stack_reaches_the_dependency_graph() {
         // fine as a direct dependency of ours: using one directly means
         // speaking HTTP or TLS outside the two channels.
         for indirect in INDIRECT_ONLY_CRATES {
-            // Two ways TOML declares a dependency, and only these two are
-            // a declaration:
-            //
-            //   inline:  `hyper = "1"`, `hyper.workspace = true`
-            //   table:   `[dependencies.hyper]`, `[target."cfg(unix)".dependencies.hyper]`
-            //
-            // A feature string inside an array (`"rustls"` in reqwest's
-            // own feature list) is neither, and must keep passing:
-            // choosing the TLS backend that way is the point.
             let declared = text
                 .lines()
                 .map(str::trim)
@@ -512,13 +434,9 @@ fn no_second_http_stack_reaches_the_dependency_graph() {
 
 /// Other ways reqwest can be told to perform a request.
 ///
-/// Forbidden INSIDE the two channel files, where a reqwest client is in
-/// scope: each channel sends with `.send()` and nothing else, so that
-/// counting the sends means something. Elsewhere `.execute(` is the
-/// ENGINE's own dispatcher (`client.execute(op, ...)`), which is how a
-/// command is supposed to call the API - and reqwest cannot be reached
-/// from there anyway, because the `reqwest` rule confines it to these two
-/// files.
+/// Forbidden inside the channel files, so that counting `.send()` means
+/// something. Elsewhere `.execute(` is the engine's own dispatcher
+/// (`client.execute(op, ...)`).
 const CHANNEL_SEND_APIS: &[&str] = &[
     ".execute(",
     "blocking::get(",
@@ -533,9 +451,7 @@ const CHANNEL_SEND_APIS: &[&str] = &[
 const NAMED_REQWEST_SENDS: &[&str] = &["blocking::get(", "reqwest::get("];
 
 /// The dependency detector, tested against the forms it has to catch and
-/// the ones it must not. Without this, the guard is only ever exercised
-/// against manifests that happen to be clean - which is how the table form
-/// slipped through before.
+/// the ones it must not.
 #[test]
 fn the_dependency_detector_knows_every_toml_form() {
     for declaration in [
@@ -578,26 +494,14 @@ fn the_dependency_detector_knows_every_toml_form() {
 
 /// One request-sending call per channel, and no other way of sending.
 ///
-/// Counting is what a file-wide allowlist cannot do: it makes a SECOND
-/// request site inside an already-allowlisted file fail. The alternative
-/// APIs above are forbidden outright, because they would not change the
-/// count.
-///
-/// Limits (see the module docs): this counts a literal `.send()` on a
-/// line. A call split across lines, or built through a renamed alias,
-/// would not be recognised - the count would then fail closed on the
-/// EXPECTED side (a channel with zero recognised sends is also an error),
-/// which is why the expected number is asserted exactly rather than as a
-/// maximum.
+/// A count catches a second send site inside an allowlisted file. It matches
+/// a literal `.send()` per line, so a split or aliased call fails closed:
+/// the expected number is asserted exactly, not as a maximum.
 #[test]
 fn each_channel_has_exactly_one_send() {
     for (file, expected) in [
         ("crates/engine/src/client.rs", 1),
         ("crates/engine/src/fetch.rs", 1),
-        // The OAuth channel. Counted here for the same reason as the other
-        // two: the value of "one send site" is that the TLS check, the
-        // disabled redirects and the error scrubbing are applied by
-        // construction rather than remembered at each call.
         ("crates/otl/src/auth/endpoint.rs", 1),
     ] {
         let source = std::fs::read_to_string(workspace_root().join(file)).unwrap();
@@ -649,8 +553,7 @@ fn each_channel_has_exactly_one_send() {
 /// documents.
 #[test]
 fn the_two_channels_do_not_compose() {
-    // Code only: the doc comments in both files discuss the other channel
-    // on purpose, which is how the split stays explained.
+    // Code only: the doc comments in both files discuss the other channel.
     let code = |file: &str| -> String {
         std::fs::read_to_string(workspace_root().join(file))
             .unwrap()
@@ -683,17 +586,11 @@ fn the_two_channels_do_not_compose() {
     }
 }
 
-/// The document channel's public surface is pinned.
+/// The document channel's public surface is pinned: a new public item in
+/// `fetch.rs` is a new way to make a request.
 ///
-/// This is what closes the "add a new entry point inside an allowlisted
-/// file" route: a new public item there is a new way to make a request,
-/// and it has to be added here deliberately - which is exactly the review
-/// this module is standing in for.
-///
-/// Both directions are checked: nothing unexpected is exported, and
-/// everything expected is still exported (so renaming an item cannot
-/// quietly empty the list). `pub use` is included in the scan, because a
-/// re-export is an entry point too.
+/// Both directions are checked, so a rename cannot quietly empty the list.
+/// `pub use` counts, since a re-export is an entry point too.
 #[test]
 fn the_document_channel_exports_only_what_is_reviewed() {
     const EXPECTED: &[&str] = &[
@@ -715,10 +612,8 @@ fn the_document_channel_exports_only_what_is_reviewed() {
         .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
-        // Every form a public item can start with, `pub use` and
-        // `pub async fn` included. Struct and enum FIELDS are `pub` too,
-        // but they are not entry points, so they are filtered out below by
-        // requiring one of these keywords.
+        // Every form a public item can start with. Struct and enum fields
+        // are `pub` too, but carry none of these keywords.
         .filter(|line| {
             [
                 "pub fn ",
@@ -767,8 +662,7 @@ fn a_local_command_works_with_every_outbound_route_dead() {
     let cache = TempDir::new().unwrap();
     for args in [
         vec!["api", "list"],
-        // The discovery pair: both read the compiled table
-        // and nothing else, so both belong in this list.
+        // The discovery pair reads only the compiled table.
         vec!["api", "describe", "documents.info"],
         vec!["api", "documents.info", "--help"],
         vec!["--help"],
