@@ -1,26 +1,12 @@
 //! The skill check: does the agent skill installed here match this binary?
 //!
-//! `otl skill install` copies a document into a directory an agent reads on
-//! its own, and from then on the two can drift: the CLI is upgraded, the
-//! copy is not, and an agent goes on following instructions written for an
-//! older contract. Nothing tells anyone, because both halves keep working.
+//! An installed copy can drift from the binary after an upgrade. This check
+//! compares each one with the document this binary carries. It is local and
+//! never blocking.
 //!
-//! So this check compares each installed copy with the document this binary
-//! carries. It is LOCAL - it stats and reads files under the user's home
-//! directory and contacts nothing - and it is never blocking: a stale skill,
-//! or none at all, does not stop a single `otl` command from working.
-//!
-//! # Every state gets its own verdict, and its own remedy
-//!
-//! The states are not interchangeable and must not share a sentence. An
-//! absent skill is nothing to fix. A copy that is behind is fixed by
-//! `otl skill install`. A copy belonging to a DIFFERENT skill is not, and
-//! saying so would prescribe a command that then refuses (exit 2) - so that
-//! case names `--force`, and an unusable path says to look at it. This is
-//! why [`State`] is an enum and not a boolean: the first version of this
-//! check collapsed all three into "not installed", which reported `ok` for
-//! a foreign document and told the user to run a command that could not
-//! work.
+//! Each [`State`] has its own remedy: a copy that is behind is fixed by
+//! `otl skill install`, but a different skill at that path needs `--force`,
+//! and plain `otl skill install` would refuse it.
 
 use serde_json::Value;
 
@@ -57,10 +43,6 @@ pub fn check() -> Check {
 }
 
 /// What one target holds.
-///
-/// Each variant carries what the report needs to say about it, and
-/// [`State::remedy`] is what distinguishes them for a reader: they are not
-/// all fixed the same way.
 enum State {
     /// The document this binary carries, byte for byte.
     Current,
@@ -140,9 +122,7 @@ impl State {
 
     /// Whether this target is something the user may want to act on.
     ///
-    /// `Absent` is deliberately NOT one: an `otl` driven only by people
-    /// needs no skill, and a doctor that warned about it would nag every
-    /// run of a perfectly sound environment.
+    /// `Absent` is not one: an `otl` driven only by people needs no skill.
     fn needs_attention(&self) -> bool {
         !matches!(self, Self::Current | Self::Absent)
     }
@@ -213,10 +193,7 @@ fn status(found: &[Found]) -> Status {
     }
 }
 
-/// The one-line verdict.
-///
-/// The counts are what a reader needs first; the per-target lines below the
-/// summary carry which state each one is in and how to answer it.
+/// The one-line verdict: the counts. The per-target lines carry the rest.
 fn summary(found: &[Found]) -> String {
     let version = skill::SKILL_VERSION;
     let attention = found
@@ -283,8 +260,7 @@ mod tests {
         assert!(summary(&found).contains("up to date in 1 place"));
     }
 
-    /// The finding the check exists for: an older copy an agent is still
-    /// reading. A warning, with the remedy, and never an exit code.
+    /// An older copy an agent is still reading: a warning, with the remedy.
     #[test]
     fn an_older_copy_warns_and_names_both_versions() {
         let dir = tempfile::tempdir().unwrap();
@@ -328,10 +304,8 @@ mod tests {
         assert_eq!(status(&found), Status::Warn);
     }
 
-    /// The regression this file's header is about: a foreign document is a
-    /// WARNING, and its remedy is the one that actually works. Reporting
-    /// `ok` plus a bare `otl skill install` sent the user at a command that
-    /// refuses with exit 2.
+    /// A foreign document is a warning, and its remedy is the one that
+    /// works.
     #[test]
     fn a_foreign_document_warns_and_prescribes_force() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,15 +1,9 @@
-//! Turning an `otl auth` result into the two renderings the CLI contract
-//! promises: human lines on a terminal, one JSON object otherwise.
-//!
-//! Nothing here performs an action, resolves a credential or touches the
-//! network: it receives what the command decided and describes it - which
-//! is also why every function here is straightforward to test without a
-//! mock server.
+//! Turning an `otl auth` result into human lines on a terminal, or one JSON
+//! object otherwise. Nothing here performs an action or touches the network.
 //!
 //! Nothing in this module may print a credential or a fragment of one.
 //! `info_json_never_carries_a_credential_field` and
-//! `auth_info_never_prints_a_credential_or_a_fragment_of_one` pin that from
-//! the two sides: the field names here, and the real binary's output.
+//! `auth_info_never_prints_a_credential_or_a_fragment_of_one` pin that.
 
 use serde_json::{json, Value};
 
@@ -149,11 +143,8 @@ pub(super) fn info_output(
     }
 }
 
-/// The `auth info` JSON object.
-///
-/// Split from the human lines so neither is long enough to hide a field. The
-/// two describe the same state and must stay in step; anything that appears
-/// in only one of them is a bug in whichever is missing it.
+/// The `auth info` JSON object. It describes the same state as the human
+/// lines and must stay in step with them.
 fn info_value(
     profile: &str,
     instance: &Result<String, String>,
@@ -170,18 +161,9 @@ fn info_value(
         "available": snapshot
             .map(|snapshot| snapshot.available.iter().map(|m| m.label()).collect::<Vec<_>>())
             .unwrap_or_default(),
-        // Reported separately from `available`, because it is an OBSERVATION
-        // and not a candidate. `available` lists what the release gate would
-        // hand over for these settings; a plaintext key sitting in the
-        // environment may not be one of those (a profile scopes its key to
-        // `OUTLINE_API_KEY_<PROFILE>`) and yet is exactly what a user needs
-        // told when they wonder why the key they exported is not in use.
-        //
-        // Named for the hygiene fact rather than for the variable: a field
-        // name containing `api_key` trips
-        // `info_json_never_carries_a_credential_field`, and that guard's
-        // proxy - no credential-bearing NAME in the output - is worth more
-        // than a field name that echoes the variable.
+        // An observation, not a candidate: an exported key may not be one
+        // the release gate would hand over. The name avoids `api_key`, which
+        // `info_json_never_carries_a_credential_field` forbids.
         "plaintext_key_in_environment": health.env_api_key,
         "scope": snapshot.and_then(|snapshot| snapshot.scope.clone()),
         "account": identity_value(snapshot, identity),
@@ -190,13 +172,8 @@ fn info_value(
         "credential_file": health.path.display().to_string(),
         "credential_file_exists": health.exists,
         "credential_file_permissions": health.permissions.describe(),
-        // The STORE-wide verdict: it folds in the directory around the file,
-        // so the three directory fields below exist to explain it. Without
-        // them a consumer sees `credential_file_usable: false` next to
-        // `credential_file_permissions: "0600 (owner read/write only)"` and
-        // has nothing in the same object that accounts for the false - the
-        // reason was only ever in the human lines. Added rather than
-        // renamed: this key is published, and its meaning is unchanged.
+        // The store-wide verdict, which folds in the directory; the three
+        // directory fields below explain it.
         "credential_file_usable": health.usable,
         "credential_directory": health.directory.display().to_string(),
         "credential_directory_mode": health.directory_mode,
@@ -235,10 +212,8 @@ fn method_lines(resolved: &Result<Option<()>, String>, snapshot: Option<&Snapsho
 
 /// The `method: unavailable` block, keeping every line of the reason.
 ///
-/// The reason is often a remedy spanning several lines ("set
-/// `OUTLINE_API_KEY_WORK`", "run `otl auth login`"). Folding it into one
-/// parenthesised line would cut exactly the part the user needs, and this is
-/// the command they ran BECAUSE something is wrong.
+/// The reason is often a remedy spanning several lines, which folding into
+/// one line would cut.
 fn unavailable_lines(reason: &str) -> Vec<String> {
     let mut lines = vec!["method:           unavailable".to_string()];
     lines.extend(
@@ -318,37 +293,17 @@ pub(super) struct Output {
 
 /// Print a command result: human text on a terminal, JSON otherwise.
 ///
-/// BOTH renderings are scrubbed, and this module is the reason the rule is
-/// worth stating rather than assuming. Its output interpolates a profile name
-/// out of a config file, a credential path out of the environment, an error
-/// string, and - the part that decides it - the `account`, `workspace` and
-/// `scope` the SERVER supplied. `otl auth info` is also the command a program
-/// runs to find out whether it has a credential at all, so it is squarely a
-/// text-to-a-machine surface.
-///
-/// It was missed in the first pass at this rule (which covered `doctor` and
-/// `api describe`) and caught in the second, with `U+202E` in a
-/// profile name arriving byte-for-byte on stdout in both states.
-///
-/// `render_json_scrubbed`, not `render`: this value is a summary this module
-/// built, not an operation's response payload, so there is no response schema
-/// to pick table columns from - and not `render_json` either, because the
-/// `--json` exemption covers a server response that has to round-trip, which
-/// this object is not (see [`crate::text`]).
-///
-/// Scrubbing removes hazard characters and nothing else: no field is renamed,
-/// added, dropped or reordered, so the semver-protected shape of
-/// `otl auth info --json` is untouched.
+/// Both renderings are scrubbed: the output carries a config-file profile
+/// name, paths, error strings, and the `account`, `workspace` and `scope` the
+/// server supplied. The JSON goes through `render_json_scrubbed` because it
+/// is an authored summary, not a server response (see [`crate::text`]).
+/// Scrubbing removes hazard characters only, so the JSON shape is unchanged.
 pub(super) fn emit(output: Output, mode: OutputMode) -> Result<(), CliError> {
     stdio::write_data_line(&rendered(&output, mode)?)
 }
 
-/// The exact bytes [`emit`] writes, so a test can ask about them.
-///
-/// Split out rather than asserted through stdout: the property is WHICH
-/// renderer each state uses, and a test that reached for
-/// `render_json_scrubbed` itself would keep passing if this stopped calling
-/// it. That is how the gap this function closes survived one review.
+/// The exact bytes [`emit`] writes, so a test can check which renderer each
+/// mode uses.
 fn rendered(output: &Output, mode: OutputMode) -> Result<String, CliError> {
     match mode {
         OutputMode::Json => render::render_json_scrubbed(&output.value).map_err(|error| {
@@ -357,10 +312,8 @@ fn rendered(output: &Output, mode: OutputMode) -> Result<String, CliError> {
                 anyhow!("failed to render the result: {error}"),
             )
         }),
-        // Per line, then joined: the lines this module builds are a LIST, and
-        // a foreign value carrying a newline must not be able to add an entry
-        // to it. `unavailable_lines` has already split the one legitimately
-        // multi-line value into separate entries.
+        // Per line, then joined, so a foreign value carrying a newline
+        // cannot add an entry to the list.
         OutputMode::Table => Ok(output
             .lines
             .iter()
@@ -415,14 +368,9 @@ mod tests {
         assert!(rendered.contains("not usable"), "{rendered}");
     }
 
-    /// A `false` verdict has to be explicable from the same object.
-    ///
-    /// `credential_file_usable` is the STORE-wide answer, so it can be false
-    /// because of the directory while the file's own permissions are
-    /// perfect. Before these three fields a consumer saw
-    /// `credential_file_usable: false` beside
-    /// `credential_file_permissions: "0600 (owner read/write only)"` and had
-    /// nothing to account for it - the reason was only in the human lines.
+    /// A `false` verdict has to be explicable from the same object:
+    /// `credential_file_usable` can be false because of the directory while
+    /// the file's own permissions are fine.
     #[test]
     fn a_directory_problem_is_explained_in_the_same_json() {
         let health = CredentialHealth {
@@ -448,8 +396,6 @@ mod tests {
             &None,
         );
         assert_eq!(output.value["credential_file_usable"], Value::from(false));
-        // The file's own state is sound, so the false must be explained by
-        // the directory - and it is, in the same object.
         assert_eq!(
             output.value["credential_file_permissions"],
             Value::from("0600 (owner read/write only)")
@@ -502,15 +448,8 @@ mod tests {
         );
     }
 
-    /// Every string this module prints came from somewhere else, and three
-    /// of them came from the SERVER: `account`, `workspace` and `scope`.
-    ///
-    /// `otl auth info` is also the command a program runs to find out whether
-    /// it has a credential, so this is a text-to-a-machine surface with a
-    /// server-controlled half. Both states are checked, because the gap that
-    /// prompted this test was in both, and there was not one assertion of
-    /// this shape in the file - which is why `emit` was missed when the same
-    /// rule was applied to `doctor` and `api describe`.
+    /// Every string this module prints came from somewhere else, and
+    /// `account`, `workspace` and `scope` came from the server.
     #[test]
     fn both_renderings_scrub_foreign_text() {
         use crate::text::has_hazard;
@@ -572,8 +511,7 @@ mod tests {
             "a foreign value forged a line: {human}"
         );
 
-        // And the semver-protected SHAPE is untouched: scrubbing removes
-        // hazard characters, it does not rename, drop or add a field.
+        // Scrubbing does not rename, drop or add a field.
         let json: Value =
             serde_json::from_str(&rendered(&output, OutputMode::Json).expect("rendered"))
                 .expect("still valid JSON");

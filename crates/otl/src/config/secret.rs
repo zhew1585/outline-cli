@@ -1,18 +1,11 @@
 //! The credential container, and the only code that can read out of it.
 //!
-//! Rust privacy is module-tree wide, so declaring the key fields private in
-//! `config` would leave them readable by `config` itself and by every
-//! module beside this one. The credential-release gate would then be
-//! decorative.
+//! Rust privacy is module-tree wide, so the key fields live here, in a module
+//! with no children, rather than in `config`. `config` can build an
+//! [`EnvKeys`] but not read a key out; the only read path is
+//! [`EnvApiKey::fetch`], which needs the proof token the gate issues.
 //!
-//! [`EnvKeys`] therefore declares its fields here, in a module with no
-//! children. `config` can CONSTRUCT one (from the process environment, or
-//! from explicit values in a test) and can ask how many entries it holds,
-//! but has no way to read a key out. The only read path is
-//! [`EnvApiKey::fetch`], which cannot be called without the proof token
-//! the gate issues.
-//!
-//! **This module must stay a leaf**; `config_isolation.rs` asserts it.
+//! This module must stay a leaf; `config_isolation.rs` asserts it.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -29,7 +22,7 @@ use super::{
 /// [`EnvApiKey::fetch`].
 #[derive(Clone, Default)]
 pub struct EnvKeys {
-    /// `OUTLINE_API_KEY`: the key used when NO profile is in effect.
+    /// `OUTLINE_API_KEY`: the key used when no profile is in effect.
     global: Option<String>,
     /// Per-profile keys, keyed by the variable suffix after
     /// [`ENV_API_KEY_PREFIX`] (so `OUTLINE_API_KEY_WORK` is stored under
@@ -71,8 +64,7 @@ impl EnvKeys {
         self
     }
 
-    /// How many per-profile keys are held. The only thing about the contents
-    /// that leaves this module, and it is a count, not a value.
+    /// How many per-profile keys are held.
     pub(super) fn profile_key_count(&self) -> usize {
         self.per_profile.len()
     }
@@ -80,15 +72,11 @@ impl EnvKeys {
 
 /// The environment token source: an API key from the environment.
 ///
-/// A credential belongs to ONE instance, and a profile names an instance, so
-/// the two are resolved from the same scope:
-///
 /// - no profile in effect: the global `OUTLINE_API_KEY`;
 /// - profile in effect: `OUTLINE_API_KEY_<PROFILE>` and nothing else.
 ///
-/// The second rule does NOT fall back to the global variable: falling back
-/// would send one workspace's key to whichever instance the selected
-/// profile points at.
+/// There is no fallback to the global variable, which would send one
+/// workspace's key to whichever instance the selected profile points at.
 pub struct EnvApiKey<'layer>(pub &'layer EnvLayer);
 
 impl TokenSource for EnvApiKey<'_> {

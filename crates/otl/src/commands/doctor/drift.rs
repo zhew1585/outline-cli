@@ -1,33 +1,14 @@
 //! The two spec checks: which operation table this CLI dispatches from, and
 //! how it differs from what the online API declares.
 //!
-//! # Almost nothing here can fail a `doctor` run
-//!
-//! Every finding about a spec is a warning, with ONE exception stated at the
-//! end. That is a decision rather than an oversight:
-//!
-//! - a spec cache that cannot be used is documented as *not* an error:
-//!   the CLI discards it and falls back to the spec compiled into the
-//!   binary, so the environment still works;
-//! - the online document lives on a third-party host that has nothing to do
-//!   with the user's instance. A firewall that blocks it, or a 404 on a
-//!   moved file, must not make `otl doctor` report an unusable environment -
-//!   the CLI dispatches from its local table and never consults that host
-//!   unless asked;
-//! - drift itself is information, not damage: an operation the online API
-//!   has and this build does not is a reason to run `otl spec sync`, not a
-//!   reason for the exit code to say "broken".
-//!
-//! The exception is a `--spec-url` the fetch channel refuses locally: that
-//! is not a third party failing, it is the invocation being wrong, and it is
-//! graded the way `otl spec sync` grades the same mistake. See
+//! Every finding about a spec is a warning, since the CLI still works from
+//! its local table: an unusable cache falls back to the built-in spec, the
+//! online document is on a third-party host, and drift is a reason to run
+//! `otl spec sync`. The one exception is a `--spec-url` refused locally; see
 //! [`unfetched`].
 //!
-//! # Nothing here writes a cache
-//!
-//! `doctor` reports; it must not change what the next command dispatches
-//! from. The comparison compiles the fetched document in memory and throws
-//! it away, and names `otl spec sync` as the remedy.
+//! Nothing here writes a cache: the fetched document is compiled in memory
+//! and thrown away.
 
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -41,11 +22,8 @@ use crate::spec::cache;
 
 use super::report::{Check, Status};
 
-/// Longest list of operation names printed under one check.
-///
-/// The full lists are always in `--json`; this only bounds what a terminal
-/// gets, because a document that renames every operation would otherwise
-/// print a screenful of names nobody reads.
+/// Longest list of operation names printed under one check. The full lists
+/// are always in `--json`.
 const MAX_LISTED_NAMES: usize = 8;
 
 /// Characters of a spec hash shown, enough to compare by eye.
@@ -83,9 +61,7 @@ pub fn local_spec() -> (Check, Option<String>) {
                 Some(hash),
             )
         }
-        // Discarded, not fatal: the built-in table took over and the command
-        // the user ran still worked. Worth a warning because "the endpoint
-        // that worked yesterday is unknown today" is otherwise a mystery.
+        // Discarded, not fatal: the built-in table took over.
         Err(error) => (
             base(
                 Status::Warn,
@@ -133,26 +109,10 @@ pub fn online_spec(offline: bool, url: Option<&str>, cached_hash: Option<&str>) 
 
 /// The check for a comparison that could not be made.
 ///
-/// Two quite different reasons land here, and folding them together would
-/// be a defect: **the user's own flag being wrong** is not a third party's
-/// failure. `--spec-url not-a-url` never reaches any host - the fetch
-/// refuses it locally - and that is classed as a usage error (exit 2) for
-/// `otl spec sync`. It must not become a warning here, or a CI job cannot
-/// tell "the spec source is down" from "I typed the flag wrong".
-///
-/// So the split is made on the code the fetch domain already assigned:
-/// `ExitCode::Usage` is only ever `FetchError::InvalidUrl`, i.e. nothing was
-/// sent because the URL did not pass local checks. Everything else - a host
-/// that is unreachable, a 404, a 500, an exhausted retry budget, a document
-/// that will not compile - remains a warning, because the CLI keeps
-/// dispatching from its local table and the environment still works.
-///
-/// Deliberately classified HERE rather than validated before the checks run:
-/// pre-flight validation would mean a second copy of the fetch channel's URL
-/// rules, and two copies of a rule is how they come to disagree. The
-/// consequence is that this problem is graded last, so a blocking finding in
-/// an earlier check preempts it - which is the same "fix the first thing
-/// first" ordering the rest of the report follows.
+/// A `--spec-url` the fetch refused locally is a usage error (exit 2), as it
+/// is for `otl spec sync`: `ExitCode::Usage` is only ever
+/// `FetchError::InvalidUrl`. Everything else (unreachable host, 404, 500, a
+/// document that will not compile) is a warning.
 fn unfetched(error: &CliError) -> Check {
     let local_flag = error.code == ExitCode::Usage;
     let (status, summary) = if local_flag {
@@ -202,9 +162,7 @@ impl Drift {
 
 /// Diff the online table against the one in use.
 ///
-/// Set-based rather than a nested scan: both sides come from documents that
-/// may declare very many operations, and `contains` over two large lists is
-/// quadratic before anything is printed.
+/// Set-based, since both sides may declare very many operations.
 fn diff(upstream: &UpstreamTable) -> Drift {
     let local: HashSet<&str> = ops::table().iter().map(|op| op.name.as_ref()).collect();
     let online: HashSet<&str> = upstream.names.iter().map(String::as_str).collect();
@@ -340,9 +298,7 @@ fn short_hash(hash: &str) -> String {
 
 /// How long ago a sync happened, in words.
 ///
-/// A clock that has moved backwards (a corrected system time, a cache from
-/// another machine) yields "in the future" rather than a nonsensical
-/// duration: the report states what it can see instead of computing an
+/// A clock that has moved backwards yields "in the future" rather than an
 /// underflow.
 fn age_phrase(synced_at_unix: u64) -> String {
     let now = SystemTime::now()
@@ -399,7 +355,7 @@ mod tests {
     }
 
     /// An operation the online API has and this build does not: reported by
-    /// NAME, with the command that fixes it, and only as a warning.
+    /// name, with the command that fixes it, and only as a warning.
     #[test]
     fn an_operation_only_online_is_named_as_missing() {
         let check = compare(&table(&[KNOWN, UNKNOWN]), None);
@@ -407,7 +363,7 @@ mod tests {
         let rendered = check.detail.join("\n");
         assert!(rendered.contains(UNKNOWN), "{rendered}");
         assert!(rendered.contains("otl spec sync"), "{rendered}");
-        // And it is the MISSING list it lands in, not another one.
+        // And it is the missing list it lands in, not another one.
         let facts: Vec<_> = check.facts.iter().collect();
         let missing = facts.iter().find(|(name, _)| *name == "missing").unwrap();
         assert_eq!(missing.1, Value::from(vec![Value::from(UNKNOWN)]));

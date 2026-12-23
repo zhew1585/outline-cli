@@ -1,41 +1,14 @@
 //! The shape of a `doctor` report, and its two renderings.
 //!
-//! One check produces one [`Check`]; the report is the ordered list of them.
-//! The order is the DEPENDENCY order (configuration, then credentials, then
-//! the instance, then the spec), which is what makes
-//! [`Report::blocking`] meaningful: the first blocking finding is the one to
-//! fix first, and everything after it was measured in a broken environment.
+//! One check produces one [`Check`]; the report is the ordered list of them,
+//! in dependency order, so [`Report::blocking`] finds the one to fix first.
 //!
-//! # Nothing here may print a credential
-//!
-//! Every line and every fact is built from paths, booleans, authored labels
-//! and names taken from a compiled operation table. There is deliberately no
-//! field a secret could travel in, and
-//! `the_report_never_carries_a_credential_field` pins it from the other
-//! side.
-//!
-//! # The human rendering is scrubbed at the sink
-//!
-//! `doctor`'s report goes to stdout, so it does not pass through
-//! [`crate::stdio::write_diagnostic_line`]'s scrub - and it interpolates
-//! text this CLI did not write: a profile name from a config file, a path
-//! from an environment variable, an operation name from a fetched document,
-//! an error message from a server. So the scrub happens here, once, for
-//! every line of every check ([`human_line`]), exactly the way `stdio` does
-//! it for stderr. Doing it per call site is how a surface ends up with one
-//! forgotten interpolation.
-//!
-//! **`--json` is NOT exempt either**, and the sentence that used to stand
-//! here saying it was is worth naming rather than deleting: it read "JSON is
-//! the payload, not a rendering". That is true of a SERVER RESPONSE, whose
-//! contract is to round-trip byte-for-byte
-//! ([`crate::render::render`], pinned by `render_golden`). It is not true of
-//! this report, which `otl` writes itself and which nothing round-trips - and
-//! the sentence sat two screens above an `emit` that had taken the exemption
-//! by analogy. Both go through the same values; the output STATE does not
-//! change what they are. So the JSON branch renders through
-//! [`crate::render::render_json_scrubbed`], and
-//! `the_json_report_is_scrubbed_too_because_otl_wrote_it` holds it there.
+//! No field carries a credential (`the_report_never_carries_a_credential_field`).
+//! The report interpolates foreign text (profile names, paths, operation
+//! names, server errors), so both renderings are scrubbed here at the sink:
+//! human lines through [`human_line`], JSON through
+//! [`crate::render::render_json_scrubbed`], since this is an authored
+//! report, not a server response that must round-trip.
 
 use serde_json::{Map, Value};
 
@@ -57,21 +30,16 @@ pub enum Status {
     Ok,
     /// Worth knowing, but the environment works as it stands.
     Warn,
-    /// The environment does not work until this is fixed.
-    ///
-    /// Carries the exit code that same condition produces in any other
-    /// command: `doctor` invents no code of its own, so a script can branch
-    /// on `doctor`'s exit exactly as it branches on `otl api`'s.
+    /// The environment does not work until this is fixed. Carries the exit
+    /// code that same condition produces in any other command.
     Problem(ExitCode),
     /// Not checked, with the reason in the summary.
     Skipped,
 }
 
 impl Status {
-    /// The label shown in human output.
-    ///
-    /// `PROBLEM` is upper-case for the same reason `TOO OPEN` is in the
-    /// credential report: it is the one thing a reader must not skim past.
+    /// The label shown in human output. `PROBLEM` is upper-case so a reader
+    /// does not skim past it.
     pub fn label(&self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -130,12 +98,6 @@ impl Check {
 
     /// Add detail lines, splitting anything multi-line into one entry per
     /// line.
-    ///
-    /// The split is what keeps the human rendering honest: a value that
-    /// arrived with a newline in it would otherwise print as an extra,
-    /// unlabelled line that looks like a finding of its own. Multi-line
-    /// remedies (an engine error plus its hint) are legitimately several
-    /// entries.
     #[must_use]
     pub fn detailed(mut self, lines: impl IntoIterator<Item = String>) -> Self {
         for line in lines {
@@ -190,22 +152,13 @@ impl Check {
     }
 }
 
-/// One line of human output, with everything a terminal would execute
-/// removed and the result forced onto ONE line.
-///
-/// [`stdio::scrub_to_one_line`] is the shared rule; the fold matters here
-/// because a foreign value that arrived with a newline must not be able to
-/// pose as another check's verdict.
+/// One line of human output, scrubbed by [`stdio::scrub_to_one_line`] so a
+/// foreign value cannot pose as another check's verdict.
 fn human_line(text: &str) -> String {
     stdio::scrub_to_one_line(text)
 }
 
 // --- fact values -------------------------------------------------------
-//
-// The small conversions every check uses to build a `--json` fact. They live
-// with the JSON shape rather than with any one check, because both check
-// modules produce facts and a second copy of "how an absent value is
-// rendered" is how two checks come to disagree about `null`.
 
 /// A `Some` string as JSON, `null` otherwise.
 pub(super) fn optional(value: &Option<String>) -> Value {
@@ -234,10 +187,8 @@ pub struct Report {
 impl Report {
     /// The first blocking finding, which decides the exit code.
     ///
-    /// FIRST, not worst: the checks run in dependency order, so an earlier
-    /// problem is both the cause of what follows and the thing to fix first.
-    /// Reporting the "worst" code instead would point a user at a network
-    /// failure that is really a missing URL.
+    /// First, not worst: the checks run in dependency order, so an earlier
+    /// problem is the thing to fix first.
     pub fn blocking(&self) -> Option<&Check> {
         self.checks
             .iter()
@@ -291,11 +242,8 @@ impl Report {
 
     /// The report as one JSON object.
     ///
-    /// `healthy` means "nothing is BLOCKING", not "nothing was found": it is
-    /// `exit_code == 0` by another name, and it is deliberately reported
-    /// beside `warnings` so a consumer can tell the two apart. A run with
-    /// three warnings and no problem is healthy - `otl` works in that
-    /// environment - and `warnings > 0` is how a caller that cares finds out.
+    /// `healthy` means nothing is blocking (`exit_code == 0`), not that
+    /// nothing was found; `warnings` says the rest.
     pub fn value(&self) -> Value {
         let (problems, warnings) = self.counts();
         let mut object = Map::new();
@@ -316,34 +264,19 @@ impl Report {
 
 /// Print a report: human lines on a terminal, one JSON object otherwise.
 ///
-/// The report is DATA and goes to stdout, like `otl auth info`'s: it is what
-/// the user asked for, not a diagnostic about something else they asked for.
-/// The one thing on stderr is the blocking finding, printed by `main` as the
-/// error that carries the exit code.
+/// The report is data and goes to stdout. The blocking finding goes to
+/// stderr, printed by `main` as the error that carries the exit code.
 pub fn emit(report: &Report, mode: OutputMode) -> Result<(), CliError> {
     stdio::write_data_line(&rendered(report, mode)?)
 }
 
-/// The exact bytes [`emit`] writes, so a test can ask about them.
-///
-/// Split out rather than tested through stdout: the property that matters
-/// here is which RENDERER each state uses, and a test that reached for
-/// `render_json_scrubbed` itself would keep passing if this function stopped
-/// calling it.
+/// The exact bytes [`emit`] writes, so a test can check which renderer each
+/// mode uses.
 fn rendered(report: &Report, mode: OutputMode) -> Result<String, CliError> {
     match mode {
-        OutputMode::Json => {
-            // `render_json_scrubbed`, not `render_json`: this object is one
-            // `otl` writes, not a server response to round-trip, so the
-            // `--json` exemption in `crate::text` does not reach it. The
-            // report interpolates a profile name, a path from the
-            // environment, an operation name from a fetched document and a
-            // server's error text - the same foreign values `human_line`
-            // scrubs on the other branch.
-            render::render_json_scrubbed(&report.value()).map_err(|error| {
-                CliError::failure(anyhow::anyhow!("failed to render the report: {error}"))
-            })
-        }
+        OutputMode::Json => render::render_json_scrubbed(&report.value()).map_err(|error| {
+            CliError::failure(anyhow::anyhow!("failed to render the report: {error}"))
+        }),
         OutputMode::Table => Ok(report.lines().join("\n")),
     }
 }
@@ -374,9 +307,8 @@ mod tests {
         assert_eq!(report.value()["exit_code"], Value::from(0));
     }
 
-    /// The rule that makes the exit code mean "fix this first": an earlier
-    /// check's code wins over a later one's, even when the later one is
-    /// numerically higher.
+    /// An earlier check's code wins over a later one's, even when the later
+    /// one is numerically higher.
     #[test]
     fn the_first_blocking_check_decides_the_exit_code() {
         let report = report(vec![
@@ -393,9 +325,7 @@ mod tests {
         assert_eq!(report.value()["healthy"], Value::from(false));
     }
 
-    /// A warning is not a problem: it is reported and the exit code stays 0,
-    /// which is the whole difference between "your spec is behind" and "you
-    /// cannot reach your instance".
+    /// A warning is reported and the exit code stays 0.
     #[test]
     fn warnings_alone_never_change_the_exit_code() {
         let report = report(vec![
@@ -435,9 +365,8 @@ mod tests {
         assert_eq!(value["checks"][0]["exit_code"], Value::Null);
     }
 
-    /// The scrub that has to be at the sink: a value that arrived from a
-    /// config file, a server or a document cannot reach the terminal with
-    /// escape sequences intact, and cannot forge a line of its own.
+    /// A foreign value cannot reach the terminal with escape sequences
+    /// intact, and cannot forge a line of its own.
     #[test]
     fn human_output_is_scrubbed_and_kept_on_one_line() {
         let check = Check::new(
@@ -471,13 +400,8 @@ mod tests {
         );
     }
 
-    /// The same scrub, on the state the human rendering does not cover.
-    ///
-    /// This report is a document `otl` WRITES, not a server response, so the
-    /// `--json` exemption in `crate::text` does not reach it - it was
-    /// applied here by analogy, and R1 review called that out. The
-    /// assertion is on `rendered`, the function `emit` actually calls, so
-    /// reverting it to `render_json` turns this red.
+    /// The same scrub on the JSON rendering, asserted through `rendered`,
+    /// the function `emit` actually calls.
     #[test]
     fn the_json_report_is_scrubbed_too_because_otl_wrote_it() {
         use crate::text::has_hazard;
@@ -527,8 +451,7 @@ mod tests {
         }
     }
 
-    /// Facts keep the order they were added: the JSON is read by people as
-    /// well as by `jq`, and a shuffled object is harder to diff.
+    /// Facts keep the order they were added.
     #[test]
     fn json_facts_keep_insertion_order() {
         let check = Check::new("local-spec", Status::Ok, "built-in")

@@ -1,67 +1,19 @@
-//! The credential-release boundary.
+//! The credential-release boundary, and the only place a secret is obtained.
 //!
-//! Resolution ([`super::resolve_settings`]) answers "what did the layers
-//! say?" with strict flag > env > file for every key, including the base URL.
-//! This module answers the separate question of whether the resolved ORIGIN
-//! is one the resolved CREDENTIAL belongs to, and it is the only place a
-//! secret is obtained.
+//! Resolution ([`super::resolve_settings`]) applies flag > env > file to every
+//! key, the base URL included. This module asks the separate question of
+//! whether the resolved origin is one the resolved credential belongs to.
 //!
-//! The check is only as strong as what it decides from, so the inputs are
-//! locked down in their own leaf modules: `config::resolved` owns
-//! [`Settings`] and is the only module that can build one, and
-//! `config::secret` owns the key storage and is the only module that can read
-//! a key out. An unforgeable proof token issued from forgeable state would
-//! prove nothing, and neither module's privacy would hold if the state lived
-//! in `config` itself, where every sibling could reach it.
-//!
-//! **This module must stay a leaf**: a submodule of it could mint
+//! This module must stay a leaf: a submodule of it could mint
 //! [`BindingChecked`] without running the check. `config_isolation.rs`
 //! asserts that.
-//!
-//! The separation matters because the two questions have different answers.
-//! Bending precedence to make a profile's URL win would break the published
-//! configuration model for every user; refusing to release a credential to an
-//! instance its profile never named breaks nothing and is the only outcome
-//! that cannot be undone if it is wrong.
-//!
-//! # What the gate does and does not guarantee
-//!
-//! The guarantee is about the settings passed to THIS call: a source cannot
-//! serve any settings other than the ones the caller handed to
-//! [`release_token`], because `fetch` receives no settings argument and the
-//! proof it does receive is bound to them.
-//!
-//! It is not a sandbox around a hostile source. A source that wanted to
-//! could resolve a DIFFERENT `Settings` of its own - [`super::resolve_settings`]
-//! is public - arrange for that one to pass the gate (an explicit `--url`
-//! redirect does), call [`release_token`] on it, and hand the resulting
-//! credential back to a caller who believes it asked about the first one.
-//! Nothing here prevents that, and nothing here could: it is equivalent to a
-//! source returning a credential it had hardcoded, and code inside the binary
-//! that wants to do that has simpler ways.
-//!
-//! The threat this gate is built for is the accidental one - a chaining or
-//! fallback source reaching for the wrong state, a new source forgetting a
-//! check it did not know existed. That failure mode is now unrepresentable
-//! rather than merely discouraged. Deliberate misuse by code that is already
-//! in the binary is out of scope, and saying so is more useful than implying
-//! otherwise.
 
 use super::{ConfigError, Settings, UrlSource};
 
-/// Proof that the credential-binding check has run FOR THESE SETTINGS.
+/// Proof that the credential-binding check ran for these settings.
 ///
-/// The proof carries the settings it approved, and that is the whole point:
-/// an unforgeable token saying only "a check ran" can be spent on a
-/// different proposition than the one that was checked. A source handed such
-/// a bare token could pass it, together with settings the gate had just
-/// refused, to another source's `fetch` - laundering one legitimate approval
-/// into a credential for an instance the gate said no to. Binding the two
-/// together makes that unrepresentable: `fetch` receives no settings
-/// argument at all, only this, and reads the approved ones out of it.
-///
-/// The field is private, so the token cannot be built outside this module,
-/// and the lifetime ties it to the settings it borrows.
+/// It carries the approved settings so the proof cannot be spent on other
+/// ones. Only this module can build it.
 #[derive(Debug)]
 pub struct BindingChecked<'settings>(&'settings Settings);
 
@@ -73,30 +25,21 @@ impl<'settings> BindingChecked<'settings> {
     }
 }
 
-/// Where the secret comes from.
-///
-/// The single interface point between profile resolution and credential
-/// storage: v1 ships `secret::EnvApiKey`, and the Epic 2 credential file becomes a
-/// second implementation without any change above this line.
+/// Where the secret comes from: the interface between profile resolution and
+/// credential storage.
 pub trait TokenSource {
     /// The bearer token for the approved settings, or a readable
     /// configuration error.
     ///
-    /// The settings come out of `checked` rather than as a separate
-    /// argument, so an implementation cannot serve any settings other than
-    /// the ones the gate approved - including by delegating to another
-    /// source. Not callable directly: see [`BindingChecked`] and
-    /// [`release_token`].
+    /// The settings come out of `checked`, so an implementation cannot serve
+    /// any others. Call it through [`release_token`].
     fn fetch(&self, checked: &BindingChecked<'_>) -> Result<String, ConfigError>;
 }
 
-/// The credential-release boundary: the one place a secret is obtained.
+/// Release the secret from `source`, unless the resolved origin is not one
+/// the resolved credential belongs to.
 ///
-/// Resolution has already applied flag > env > file for every key. This gate
-/// asks the separate question of whether the resolved ORIGIN is one the
-/// resolved CREDENTIAL belongs to, and refuses to release the secret when it
-/// is not. It is deliberately outside [`TokenSource`], so every present and
-/// future source is covered by construction rather than by convention.
+/// It sits outside [`TokenSource`] so every source is covered.
 pub fn release_token(
     source: &impl TokenSource,
     settings: &Settings,
@@ -126,18 +69,10 @@ fn check_credential_binding(settings: &Settings) -> Result<BindingChecked<'_>, C
 /// Decide whether an environment-supplied base URL is the profile's own
 /// instance.
 ///
-/// Three outcomes rather than two, because "the origins differ" and "an
-/// origin could not be determined" are different problems and deserve
-/// different diagnostics:
-///
-/// - the RESOLVED URL has no determinable origin: nothing can be sent to it,
-///   so there is no credential exposure to prevent. The request channel
-///   rejects it with a precise "invalid base URL" message, which is more
-///   useful than this layer guessing;
-/// - the resolved URL is usable but the profile's declared `url` is not: the
-///   binding cannot be established at all, and the profile's own
-///   configuration is what needs fixing;
-/// - both parse: compare normalized origins.
+/// - The resolved URL has no origin: nothing can be sent to it, so pass and
+///   let the request channel report the invalid base URL.
+/// - The profile's declared `url` has no origin: the profile needs fixing.
+/// - Both parse: compare normalized origins.
 fn check_env_url_binding<'settings>(
     profile: &str,
     settings: &'settings Settings,

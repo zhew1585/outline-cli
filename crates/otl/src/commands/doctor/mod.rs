@@ -6,53 +6,20 @@
 //! online API description, and - last, because it gates nothing - whether
 //! the agent skill installed on this machine matches this binary.
 //!
-//! # It answers a question, so it has an exit code
+//! It exits 0 when nothing is blocking, and otherwise with the code the
+//! first blocking finding would have produced in any other command, taken
+//! from `auth::exit_code_of`. The whole report is printed either way, and a
+//! warning never changes the exit code.
 //!
-//! `otl doctor` exits **0** when nothing is blocking and **the code the
-//! first blocking finding would have produced in any other command**
-//! otherwise: 2 for something to fix locally, 4 for "authenticate again", 7
-//! for a network failure, and so on. No new code is introduced and no code
-//! changes meaning.
-//!
-//! Three consequences worth stating, because each is a decision:
-//!
-//! 1. **The report is printed either way.** A blocking finding does not
-//!    abort the run: every check still runs, the whole report reaches
-//!    stdout, and only then does the process exit non-zero. `--json`
-//!    consumers get the same object whatever the verdict.
-//! 2. **A warning never changes the exit code.** A spec cache that had to be
-//!    discarded, a table that is behind the online one, a plaintext key in
-//!    the environment: all real findings, none of which stops `otl` from
-//!    working. `doctor` would be useless in CI if it failed on those.
-//! 3. **`doctor` classifies nothing itself.** Every blocking code comes from
-//!    `auth::exit_code_of`, the borrowing half of the mapper every command
-//!    uses. A `doctor` with its own table would eventually disagree with the
-//!    command it was diagnosing.
-//!
-//! # Network access
-//!
-//! Two requests, both only because the user typed `otl doctor`, and both
-//! through channels that already exist:
-//!
-//! - `auth.info` to the instance, through the engine's request channel, with
-//!   the credential the gate approved (the same call `otl auth login` ends
-//!   with);
-//! - the online API description, through `spec sync`'s document channel -
-//!   `otl doctor` calls [`crate::commands::spec::upstream_table`] rather
-//!   than the fetcher, so the codebase still has exactly three places that
-//!   send a request.
-//!
-//! `--offline` skips both. Nothing here runs on any other command's path:
-//! `otl doctor` is a command, not a background check.
+//! It sends two requests, both skipped by `--offline`: `auth.info` to the
+//! instance, and the online API description through
+//! [`crate::commands::spec::upstream_table`].
 
 mod checks;
 mod credentials;
 mod drift;
 mod skill;
-// Public so that the golden-file test can render a SYNTHETIC report: the
-// real one is a function of the machine it runs on (paths, operation
-// counts, clocks), and a golden file over that would pin a developer's
-// environment rather than the layout.
+// Public so the golden-file test can render a synthetic report.
 pub mod report;
 
 use clap::Args;
@@ -88,9 +55,8 @@ pub struct DoctorArgs {
 
 /// Run `otl doctor`.
 ///
-/// The report is emitted BEFORE the exit code is decided: a diagnosis the
-/// user cannot read is worthless, and a `--json` consumer must get the same
-/// object whether or not something was wrong.
+/// The report is emitted before the exit code is decided, so a `--json`
+/// consumer gets the same object whether or not something was wrong.
 pub fn run(args: &DoctorArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
     let report = examine(args, overrides);
     report::emit(&report, mode)?;
@@ -106,15 +72,12 @@ pub fn run(args: &DoctorArgs, mode: OutputMode, overrides: &Overrides) -> Result
 /// Run every check, in the order a user should read them.
 ///
 /// Nothing here can fail: a check that cannot be performed becomes a finding
-/// rather than an early return, because "the credential file is unreadable"
-/// is exactly when the rest of the report is needed.
+/// rather than an early return.
 fn examine(args: &DoctorArgs, overrides: &Overrides) -> Report {
     let instance = auth::resolve_instance(overrides);
     let store = CredentialStore::discover();
-    // Sanitized: a profile name comes from a flag, an environment variable
-    // or a config file, and it is interpolated into a summary line. The
-    // sink-level scrub in `report` would neutralize an escape sequence
-    // anyway; this also bounds the LENGTH, which the scrub does not.
+    // Sanitized for its length too, which the sink-level scrub in `report`
+    // does not bound.
     let profile = crate::config::sanitize_name(
         &instance
             .as_ref()
@@ -128,8 +91,6 @@ fn examine(args: &DoctorArgs, overrides: &Overrides) -> Report {
         checks::instance(&instance),
         credentials::check(&store),
         checks::credential(&chosen, &profile),
-        // Consumes the credential: `into_client` is the only thing that can
-        // be done with one, by design.
         checks::connectivity(args.offline, &instance, chosen),
     ];
     let (local, cached_hash) = drift::local_spec();
@@ -139,18 +100,15 @@ fn examine(args: &DoctorArgs, overrides: &Overrides) -> Report {
         args.spec_url.as_deref(),
         cached_hash.as_deref(),
     ));
-    // Last, and local: the agent skill gates nothing, so a finding about it
-    // must never precede one that explains why a command failed.
+    // Last: the agent skill gates nothing.
     all.push(skill::check());
     Report { checks: all }
 }
 
 /// The profile name to report when no instance could be resolved.
 ///
-/// Profile selection does not depend on a usable URL, so the report still
-/// names the profile whose credentials it is talking about. Falls back to
-/// the default name when even the config file cannot be read - the
-/// configuration check has already said so.
+/// Falls back to the default name when even the config file cannot be read;
+/// the configuration check has already said so.
 fn default_profile(overrides: &Overrides) -> String {
     auth::active_profile(overrides).unwrap_or_else(|_| auth::paths::DEFAULT_PROFILE.to_string())
 }
@@ -163,9 +121,7 @@ mod tests {
     use super::*;
     use crate::exit::ExitCode;
 
-    /// Every check key is unique and stable: they are the keys of a `--json`
-    /// object, so a duplicate would silently drop one check from the report
-    /// a script reads.
+    /// Every check key is unique: they are the keys of a `--json` object.
     #[test]
     fn the_report_has_one_entry_per_check_with_distinct_keys() {
         let report = Report {
