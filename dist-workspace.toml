@@ -116,6 +116,15 @@ github-custom-job-permissions = { attest-global-artifacts = { id-token = "write"
 # release. The path is relative to .github/workflows/.
 github-build-setup = "../build-setup/release-build-setup.yml"
 
+# Build both Apple targets on `homemac`, the maintainer's self-hosted arm64
+# Mac: GitHub cancels jobs on dist's default hosted `macos-14` runner as
+# unsupported. `host` tells dist the x86_64 leg is a cross-build. A release
+# therefore needs homemac online, and its jobs run there one at a time. Only
+# a pushed tag reaches it, since `pr-run-mode = "skip"`.
+[dist.github-custom-runners]
+aarch64-apple-darwin = { runner = "homemac", host = "aarch64-apple-darwin" }
+x86_64-apple-darwin = { runner = "homemac", host = "aarch64-apple-darwin" }
+
 # Pin every action the generated workflow uses to a commit, not dist's
 # movable tags: `host` and `announce` hold a writable GITHUB_TOKEN.
 # Resolved 2026-08; refresh together with `cargo-dist-version` and re-run
