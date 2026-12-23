@@ -17,7 +17,8 @@
 # file: the boundary is the repository setting that holds outside
 # contributors' workflow runs for approval, so read a fork's `.github/`
 # changes before approving it. rust-cache is skipped on homemac because its
-# post step prunes CARGO_HOME. The release workflow stays on hosted runners.
+# post step prunes CARGO_HOME. The release workflow builds its Apple targets
+# there too (dist-workspace.toml, `github-custom-runners`).
 name: CI
 
 on:

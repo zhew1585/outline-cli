@@ -17,8 +17,7 @@
 #
 # The two Apple legs run on `homemac`, the maintainer's self-hosted arm64
 # Mac; a pull request from a fork keeps the hosted runner (see ci.yml's
-# header). Its Xcode can differ from the release runner's, which the Apple
-# budgets absorb.
+# header). homemac also builds the released Apple binaries.
 name: Binary size
 
 on:
