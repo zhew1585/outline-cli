@@ -1,5 +1,5 @@
 # Keep LF in the working tree on every platform. rustfmt.toml pins
-# newline_style = "Unix", so a CRLF checkout on Windows fails `cargo fmt --check`.
+# newline_style = "Unix", so a CRLF checkout fails `cargo fmt --check`.
 * text=auto eol=lf
 
 # Golden files are compared byte for byte; never let git rewrite their line endings.
@@ -7,10 +7,3 @@ crates/otl/tests/golden/* -text
 
 # The vendored spec is upstream's bytes; leave them alone.
 crates/otl/spec/spec3.json -text
-
-# cargo-dist generates the WiX definition with CRLF (the Windows-native
-# convention for .wxs). `dist generate --check` compares byte for byte, so
-# letting the `* eol=lf` rule above normalize it would make a fresh CI
-# checkout disagree with what dist regenerates - and `dist plan` fails on
-# that, which would break releasing at tag time.
-crates/otl/wix/main.wxs -text

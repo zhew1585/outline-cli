@@ -61,7 +61,7 @@ pub struct CredentialHealth {
     pub file_readable: bool,
     /// Absolute path of the directory holding it.
     pub directory: PathBuf,
-    /// Octal mode of the directory, where the platform has one.
+    /// Octal mode of the directory, or `None` when it cannot be read.
     pub directory_mode: Option<String>,
     /// Why the directory is unusable, if it is.
     ///

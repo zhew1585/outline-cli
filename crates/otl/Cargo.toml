@@ -37,9 +37,8 @@ serde_json = { workspace = true }
 # S256 challenge (`auth::pkce`).
 sha2 = { workspace = true }
 # Atomic cache writes: exclusive creation with a random name in the target
-# directory (a predictable temp name is a symlink/permission attack), 0600
-# on Unix, and a persist() that replaces the target on Windows too - which
-# std's rename does not.
+# directory (a predictable temp name is a symlink/permission attack), and
+# 0600 permissions.
 tempfile = { workspace = true }
 # Typed errors for the spec cache and for the credential/OAuth failures this
 # crate maps to exit codes. anyhow stays the boundary type (main and the

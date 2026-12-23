@@ -85,7 +85,7 @@ pub fn read_checked(path: &Path) -> Result<Option<String>, StoreError> {
 ///
 /// `Ok(None)` means the file is simply not there.
 ///
-/// Unix uses `O_NOFOLLOW | O_NONBLOCK`:
+/// The open uses `O_NOFOLLOW | O_NONBLOCK`:
 ///
 /// - `O_NOFOLLOW` makes a symlinked credential path an error (`ELOOP`)
 ///   instead of a silent redirect to whatever it points at. Checking with
@@ -366,7 +366,7 @@ fn remove_quietly(path: &Path) {
 
 /// Flush the directory entry so a completed rename survives a crash.
 ///
-/// Unix: failures propagate. `fsync` on a directory descriptor is what
+/// Failures propagate. `fsync` on a directory descriptor is what
 /// makes the rename durable, and a caller that just rotated a single-use
 /// refresh token must not be told the write succeeded when it might not
 /// have landed.
@@ -569,12 +569,9 @@ mod tests {
             .arg("-m")
             .arg("600")
             .arg(&path)
-            .status();
-        match made {
-            Ok(status) if status.success() => {}
-            // No mkfifo on this platform: nothing to assert about fifos.
-            _ => return,
-        }
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo failed: {made}");
 
         let error = read_checked(&path).expect_err("a fifo must be refused");
         assert!(

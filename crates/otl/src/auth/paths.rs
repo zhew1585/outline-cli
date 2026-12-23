@@ -1,8 +1,8 @@
 //! Where credentials live, and which profile they belong to.
 //!
 //! Paths always go through `directories`, never through hand-built
-//! `$HOME/...` strings: Windows has no `~/.config`, and assuming Unix
-//! layout is one of this project's explicit anti-patterns.
+//! `$HOME/...` strings: assuming one layout is one of this project's
+//! explicit anti-patterns.
 
 use std::env;
 use std::path::PathBuf;
@@ -55,8 +55,7 @@ const PROFILE_NAME_PUNCTUATION: &str = "`-`, `_` and `.`";
 /// The directory holding the credential file.
 ///
 /// [`ENV_CONFIG_DIR`] wins when set; otherwise the platform per-user
-/// configuration directory (`~/.config/outline-cli` on Linux and macOS,
-/// `%APPDATA%\outline-cli` on Windows).
+/// configuration directory (`~/.config/outline-cli` on Linux and macOS).
 pub fn config_dir() -> Result<PathBuf, StoreError> {
     if let Some(dir) = non_empty_env(ENV_CONFIG_DIR) {
         return Ok(PathBuf::from(dir));

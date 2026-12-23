@@ -130,10 +130,8 @@ fn a_store_leaves_no_temporary_file_behind() {
     assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
 }
 
-/// Replacing an existing cache must work on every platform. This is a
-/// Windows regression test in particular: `std::fs::rename` there refuses
-/// to replace an existing target, so a plain rename made every sync after
-/// the first one fail. The CI matrix runs this on windows-latest.
+/// Replacing an existing cache must work: a write that refused to replace
+/// its target would make every sync after the first one fail.
 #[test]
 fn a_store_replaces_an_existing_cache() {
     let (_dir, file) = temp_cache();

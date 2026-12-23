@@ -11,7 +11,7 @@ use directories::ProjectDirs;
 ///
 /// macOS deliberately follows the same XDG-style layout as Linux. This keeps
 /// `otl` configuration in `~/.config` instead of `~/Library/Application
-/// Support`, while Windows continues to use its native configuration root.
+/// Support`.
 pub(crate) fn config_dir(app_name: &str) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {

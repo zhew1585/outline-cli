@@ -98,8 +98,7 @@ export OUTLINE_URL=https://docs.example.com          # this shell only
 
 ```toml
 # config.toml in the config directory reported as `config_file` by doctor
-# (~/.config/outline-cli/config.toml on Linux and macOS,
-#  %APPDATA%\outline-cli\config on Windows)
+# (~/.config/outline-cli/config.toml on Linux and macOS)
 default_profile = "work"
 
 [profiles.work]

@@ -39,11 +39,10 @@ pub fn script_for(shell: &str) -> String {
 ///
 /// "Present" is deliberately not "spawn succeeded". `Command::output()`
 /// returns `Ok` for a command that ran and exited non-zero, so a probe
-/// testing only `is_err()` passes for anything that merely exists on PATH.
-/// GitHub's Windows runners ship `C:\Windows\System32\bash.exe`, the WSL
-/// launcher: with no distribution installed it spawns, fails, and writes its
-/// complaint to stdout. A caller trusting that probe then reports the shell's
-/// own failure as a defect in the generated script, with an empty message.
+/// testing only `is_err()` passes for anything that merely exists on PATH,
+/// such as a launcher stub that spawns, fails, and writes its complaint to
+/// stdout. A caller trusting that probe then reports the shell's own failure
+/// as a defect in the generated script, with an empty message.
 ///
 /// So: a successful exit, and version output that names the shell.
 pub fn working_shell(name: &str) -> Option<std::path::PathBuf> {

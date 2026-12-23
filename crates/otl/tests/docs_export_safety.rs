@@ -422,8 +422,8 @@ async fn a_crash_can_never_leave_an_empty_document_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_successful_export_reports_itself_as_durable() {
     // `durable` exists so an automated backup can tell "written" from
-    // "written and flushed". On Unix, where a directory CAN be flushed, the
-    // happy path must report true - otherwise the field is noise.
+    // "written and flushed". The happy path must report true - otherwise
+    // the field is noise.
     let server = server_with(vec![row("a", "Alpha", None), row("b", "Beta", Some("a"))]).await;
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("export");

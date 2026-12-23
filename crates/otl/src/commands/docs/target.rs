@@ -53,12 +53,6 @@
 //! for them. Such an attacker also already has write access to the tree
 //! being written, so they can rewrite the exported files anyway.
 //!
-//! On Windows there is no identity to compare: the file index is only
-//! reachable through an unstable standard-library API. The check degrades
-//! to the weaker path resolution there, and says so at the call site. The
-//! `hard_link`/`rename` rules above are platform-independent and do the
-//! load-bearing work.
-//!
 //! ## Durability is reported, never assumed
 //!
 //! Renaming or linking a file into place makes it visible, not durable: the
@@ -313,10 +307,9 @@ fn link_exclusively(temp: &mut TempFile, dest: &Path) -> Result<Option<PathBuf>,
 /// by exactly that revert, because it only describes where the name points
 /// at the instant it is asked.
 ///
-/// Where the platform has no identities, this degrades to resolving the
-/// path and checking it is lexically inside `root`. That is the weaker
-/// check the paragraph above criticises, and it is all Windows can do
-/// through the standard library; it still catches a swap that is left in
+/// Where no identity was recorded, this degrades to resolving the path and
+/// checking it is lexically inside `root`. That is the weaker check the
+/// paragraph above criticises; it still catches a swap that is left in
 /// place.
 pub fn confirm_landing(root: &Path, dest: &Path, written: Option<FileId>) -> Result<(), String> {
     let Some(expected) = written else {
@@ -646,8 +639,8 @@ mod tests {
 
     #[test]
     fn without_identities_landing_falls_back_to_resolving_the_path() {
-        // The Windows path, exercised here by passing `None`: weaker, but
-        // it still catches a symlink that is left in place.
+        // No recorded identity, exercised here by passing `None`: weaker,
+        // but it still catches a symlink that is left in place.
         use std::os::unix::fs::symlink;
 
         let outer = tempfile::tempdir().unwrap();

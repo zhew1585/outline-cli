@@ -23,12 +23,12 @@ const DIR_FORBIDDEN_WRITE_BITS: u32 = 0o022;
 /// What the platform can say about a credential file's permissions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permissions {
-    /// Unix: only the owner can read or write (no group/other bits).
+    /// Only the owner can read or write (no group/other bits).
     OwnerOnly {
         /// Rendered octal mode, e.g. `0600`.
         mode: String,
     },
-    /// Unix: someone other than the owner has access.
+    /// Someone other than the owner has access.
     TooOpen {
         /// Rendered octal mode, e.g. `0644`.
         mode: String,

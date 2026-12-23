@@ -241,8 +241,7 @@ fn plan(target: &Target, force: bool) -> Plan {
 ///
 /// A temporary file in the destination directory plus `persist` rather than
 /// a truncate-and-write: an agent reading the file while it is rewritten
-/// must never see half a document, and `persist` replaces the destination
-/// on Windows too, which `std::fs::rename` does not.
+/// must never see half a document.
 fn write_document(target: &Target) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 

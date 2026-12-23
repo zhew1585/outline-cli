@@ -8,13 +8,13 @@
 //!
 //! Filesystem identities live here too, because both this module and the
 //! write path need them and they must mean the same thing in both:
-//! `None` is "this platform has no identities", never "different".
+//! `None` is "the identity could not be read", never "different".
 
 use std::path::{Path, PathBuf};
 
 /// The filesystem identity of a file or directory.
 ///
-/// `None` means "not available on this platform", never "different":
+/// `None` means "could not be read", never "different":
 /// callers must treat an absent identity as no information rather than as a
 /// mismatch, and must not report a guarantee they could not check.
 ///
@@ -55,7 +55,7 @@ fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
-/// Pull the identity out of metadata, where the platform has one.
+/// Pull the identity out of metadata.
 fn identity_of(metadata: &std::fs::Metadata) -> Option<FileId> {
     use std::os::unix::fs::MetadataExt;
 
@@ -67,7 +67,7 @@ fn identity_of(metadata: &std::fs::Metadata) -> Option<FileId> {
 #[derive(Debug, Clone)]
 pub struct Dir {
     path: PathBuf,
-    /// Identity at open time, when the platform exposes one.
+    /// Identity at open time, if it could be read.
     id: Option<FileId>,
     /// The open directory, kept alive for as long as the pin is.
     ///
