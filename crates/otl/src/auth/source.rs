@@ -1,31 +1,16 @@
-//! The OAuth SESSION as the request channel's credential, and how it renews
-//! itself.
+//! The OAuth session as the request channel's `engine::CredentialSource`,
+//! and how it renews itself.
 //!
-//! This is the `engine::CredentialSource` implementation: everything
-//! Outline- and OAuth-specific about supplying a bearer token lives here,
-//! behind the generic hook the channel calls. No command refreshes a token
-//! on its own.
+//! Only a session lives here, since only a session renews. A fixed key goes
+//! to the engine as a plain string from `config::Config::release`; nothing
+//! in this module can produce one.
 //!
-//! # A session, and nothing else
+//! Outline rotates the refresh token on every use, so a refresh:
 //!
-//! The split is by CAPABILITY rather than by preference: a session is
-//! the only credential that renews, and renewing is the only reason a
-//! credential needs to live behind a `CredentialSource` at all. A fixed key
-//! needs no state and no lock, so it goes to the engine as a plain string -
-//! obtained from `config::Config::release` and nowhere else. Nothing in this
-//! module can produce a key, which is what makes that "nowhere else" hold.
-//!
-//! Refresh safety has three parts, all required by the fact that Outline
-//! ROTATES the refresh token on every use:
-//!
-//! - an advisory file lock, so two processes cannot spend the same refresh
-//!   token (see [`crate::auth::lock`]);
-//! - a re-read of the credential file INSIDE the lock, so the process that
-//!   waited uses the winner's tokens instead of refreshing again;
-//! - a hard error if the rotated tokens cannot be persisted, because at
-//!   that point the old refresh token is already dead and staying silent
-//!   would leave the user with a credential file that cannot be recovered
-//!   from.
+//! - holds an advisory file lock (see [`crate::auth::lock`]);
+//! - re-reads the credential file inside the lock, so a waiter uses the
+//!   winner's tokens instead of refreshing again;
+//! - fails loudly if the rotated tokens cannot be persisted.
 
 use std::fmt;
 use std::sync::Mutex;
@@ -62,7 +47,7 @@ pub struct SessionDetail {
 
 /// The `engine::CredentialSource` for one profile.
 ///
-/// `Debug` is hand-written (see below): the state it holds is a credential.
+/// `Debug` is hand-written: the state it holds is a credential.
 pub struct CredentialProvider {
     store: CredentialStore,
     profile: String,
@@ -77,8 +62,7 @@ pub struct CredentialProvider {
 }
 
 impl fmt::Debug for CredentialProvider {
-    /// Manual impl: the state holds an access token or an API key, so only
-    /// the non-secret shape of this provider is printable.
+    /// Manual impl: the state holds an access token.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialProvider")
             .field("profile", &self.profile)
@@ -88,23 +72,14 @@ impl fmt::Debug for CredentialProvider {
 }
 
 impl CredentialProvider {
-    /// Build the provider from the OAuth SESSION stored for `profile`, or
+    /// Build the provider from the OAuth session stored for `profile`, or
     /// `None` when there is no session there.
     ///
-    /// `origin` is the instance this command is pointed at, and a stored
-    /// credential is only offered if it was issued BY that instance. Without
-    /// the check, re-pointing the URL at another host would hand it this
-    /// profile's bearer token - and, once the token expired, would mint a
-    /// fresh one at the original instance and send that too. The check
-    /// refuses rather than warns: a warning is printed after the credential
-    /// has already gone to the request channel.
+    /// Refuses credentials that an instance other than `origin` issued.
     ///
-    /// `None` is not "nothing is configured": a stored API key or an
-    /// environment key may well be usable. It means "there is nothing HERE",
-    /// and the caller
-    /// ([`crate::auth::resolve_credential`]) goes to the config gate for the
-    /// fixed-key cases. This function cannot produce a fixed key at all,
-    /// which is what stops it from becoming a second way to obtain one.
+    /// `None` does not mean nothing is configured: a fixed key may still be
+    /// usable, and [`crate::auth::resolve_credential`] asks the config gate
+    /// for it.
     pub fn for_session(
         store: CredentialStore,
         profile: &str,
@@ -143,14 +118,11 @@ impl CredentialProvider {
 
     /// Refresh the access token, taking the cross-process lock first.
     ///
-    /// `superseded` is the access token this process considers spent: the
-    /// value the server just refused with a 401, or the one that reached
-    /// its expiry. Whatever is on disk under a DIFFERENT value was put
-    /// there by another process that already did this work.
+    /// `superseded` is the access token this process considers spent. A
+    /// different value on disk means another process already refreshed.
     fn refresh_locked(&self, superseded: &str) -> Result<String, OAuthError> {
         let _lock = CredentialLock::acquire(self.store.dir())?;
-        // Inside the lock the file is the authority: whoever held the lock
-        // before us may already have rotated the tokens.
+        // Inside the lock the file is the authority.
         let mut file = self.store.load()?;
         let stored = file
             .profile(&self.profile)
@@ -181,11 +153,8 @@ impl CredentialProvider {
     /// Perform the refresh grant, translating a rejected grant into the
     /// "sign in again" message.
     fn request_refresh(&self, session: &OAuthSession) -> Result<oauth::Tokens, OAuthError> {
-        // The endpoint comes off disk, so it is re-validated here rather
-        // than trusted because a past login stored it: a credential file
-        // can be hand-edited, can predate this rule, or can be copied
-        // between machines - and a refresh token is about to be posted to
-        // whatever this says.
+        // The endpoint comes off disk, so it is re-validated before a
+        // refresh token is posted to it.
         transport::require_stored_secure(
             &session.token_endpoint,
             &self.profile,
@@ -268,9 +237,7 @@ impl CredentialSource for CredentialProvider {
     }
 
     fn renew(&self, rejected: &str) -> Result<Option<String>, CredentialError> {
-        // Always renewable: this provider only ever holds a session. A fixed
-        // key never reaches the engine as a `CredentialSource`, so there is
-        // no "cannot renew" case left to report.
+        // Always renewable: this provider only ever holds a session.
         self.refresh_locked(rejected)
             .map(Some)
             .map_err(credential_error)
@@ -315,9 +282,7 @@ fn credential_error(error: OAuthError) -> CredentialError {
 }
 
 impl From<StoreError> for OAuthError {
-    /// Storage failures surface through the OAuth error type so that the
-    /// refresh path has one error type to thread; the text is the store's
-    /// own, which already names the file and the fix.
+    /// Gives the refresh path one error type; the text is the store's own.
     fn from(error: StoreError) -> Self {
         Self::Malformed {
             stage: crate::auth::error::Stage::Refresh,
@@ -399,18 +364,13 @@ mod tests {
 
     #[test]
     fn a_waiter_accepts_a_short_lived_token_rather_than_refreshing_again() {
-        // The reported bug: with the safety margin applied here, every
-        // queued process would refresh again whenever the server issues a
-        // short-lived token, spending one single-use refresh token each and
-        // breaking the "refresh once" guarantee outright.
         let mut stored = session(Some(EXPIRY_SKEW_SECONDS - 1), Some("rt"));
         stored.access_token = "access-2".to_string();
         assert!(
             superseded_by(&stored, "access-1"),
             "a freshly issued short-lived token must still be reused"
         );
-        // It is nonetheless below the margin for the proactive path, which
-        // is what makes the two predicates different.
+        // Yet it is below the margin for the proactive path.
         assert!(!fresh_enough(&stored));
     }
 
@@ -471,9 +431,7 @@ mod tests {
 
     #[test]
     fn credentials_bound_to_another_instance_are_refused() {
-        // The attack: log in to A, then point OUTLINE_URL at B. Without
-        // this check B receives A's bearer token, and once it expires the
-        // CLI mints a fresh one at A and sends that to B as well.
+        // Log in to A, then point OUTLINE_URL at B.
         let entry = bound(Some("key"), Some(session(Some(3600), Some("rt"))));
         let error = check_binding(Some(&entry), "default", "https://evil.example.net")
             .expect_err("credentials for another instance must be refused");
@@ -492,8 +450,7 @@ mod tests {
 
     #[test]
     fn credentials_with_no_recorded_binding_fail_closed() {
-        // A hand-written or pre-binding file must not be treated as valid
-        // everywhere: the safe default for "unknown" is refusal.
+        // Unknown binding means refusal.
         let entry = ProfileCredentials {
             origin: None,
             api_key: Some("key".to_string()),
@@ -542,10 +499,8 @@ mod tests {
 
     #[test]
     fn the_file_is_the_only_thing_available_reports() {
-        // This function answers about the FILE and cannot see the
-        // environment at all; `credential_paths.rs` pins that structurally
-        // (no module under `auth` may name the variable) and
-        // `auth_curated_path.rs` pins the behaviour end to end.
+        // The environment is out of scope here; `credential_paths.rs` and
+        // `auth_curated_path.rs` pin that.
         assert!(available(None).is_empty());
         assert_eq!(
             available(Some(&bound(Some("stored"), None))),
@@ -555,10 +510,6 @@ mod tests {
 
     #[test]
     fn a_fixed_key_never_becomes_a_renewing_provider() {
-        // A stored API key is not a session, so this constructor must not
-        // produce a provider for it: a fixed key reaches the engine as a
-        // plain string, released by the config gate, and nothing here can
-        // make one.
         let store = CredentialStore::at(std::path::PathBuf::from("/nonexistent"));
         let mut file = CredentialFile::default();
         *file.profile_mut("default") = bound(Some("k"), None);

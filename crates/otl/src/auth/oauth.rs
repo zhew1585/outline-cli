@@ -1,13 +1,11 @@
 //! Token endpoint interactions: code exchange, refresh, revocation.
 //!
-//! `otl` is a PUBLIC client (no secret), so every request here carries
-//! `client_id` and, on the exchange, the PKCE verifier. A server that
-//! nevertheless issued a secret is honoured: it is sent when present.
+//! `otl` is a public client, so every request carries `client_id` and, on
+//! the exchange, the PKCE verifier. A client secret is sent when the server
+//! issued one.
 //!
-//! Everything in this module is a secret in flight. Each call declares the
-//! values it sends so that [`crate::auth::endpoint`] can redact them from
-//! anything the server says back - OAuth `error_description` text quotes
-//! the rejected parameter more often than not.
+//! Each call declares the secrets it sends so [`crate::auth::endpoint`] can
+//! redact them from server text, which often quotes the rejected parameter.
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,10 +23,9 @@ const GRANT_AUTHORIZATION_CODE: &str = "authorization_code";
 /// Grant type for the refresh exchange.
 const GRANT_REFRESH_TOKEN: &str = "refresh_token";
 
-/// Lifetime assumed when a token response omits `expires_in`.
+/// Lifetime assumed when a token response's `expires_in` is not a number.
 ///
-/// The test instance answers 3600s; assuming a short life is the safe
-/// direction, because the worst case is one unnecessary refresh.
+/// Short is the safe direction: the worst case is one unnecessary refresh.
 pub const ASSUMED_LIFETIME_SECONDS: i64 = 3600;
 
 /// Which OAuth client the request authenticates as.
@@ -199,10 +196,8 @@ fn parse_tokens(response: &Value, call: Call<'_>) -> Result<Tokens, OAuthError> 
 
 /// The `expires_in` of a token response, in seconds.
 ///
-/// Accepts a JSON number or a numeric string: both appear in the wild, and
-/// a missing value falls back to [`ASSUMED_LIFETIME_SECONDS`] rather than
-/// "never expires", so an absent field cannot turn into a token that is
-/// never refreshed.
+/// Accepts a JSON number or a numeric string. Any other value falls back to
+/// [`ASSUMED_LIFETIME_SECONDS`]; a missing field is `None`.
 fn expires_in(response: &Value) -> Option<i64> {
     let raw = response.get("expires_in")?;
     let seconds = raw

@@ -1,22 +1,13 @@
 //! Transport security for every URL the OAuth flow touches.
 //!
-//! One rule, applied to the instance URL and to every endpoint the instance
-//! advertises: **TLS, unless the host is a loopback literal.**
+//! One rule, applied to the instance URL and every endpoint it advertises:
+//! TLS, unless the host is a loopback literal. Plaintext is refused, not
+//! warned about.
 //!
-//! The OAuth flow puts the authorization code, the PKCE verifier, the
-//! refresh token, the client secret and the token being revoked into
-//! request bodies. Over plaintext HTTP all of them are readable by anything
-//! on the path, and the refresh token in particular is a long-lived
-//! credential. There is no partial mitigation available at this layer, so
-//! plaintext is refused rather than warned about.
-//!
-//! The loopback exception is not a convenience: `otl`'s own redirect URI is
-//! `http://127.0.0.1:<port>/callback`, which the RFCs both require and bless
-//! (BCP 212 / RFC 8252 §7.3 - a loopback address never leaves the machine,
-//! and no CA will issue a certificate for it). It is deliberately narrow:
-//! only IP literals in `127.0.0.0/8` and `[::1]`, never the NAME
-//! `localhost`, which resolves through the resolver and can be pointed
-//! somewhere else.
+//! The loopback exception follows RFC 8252 §7.3: `otl`'s own redirect URI is
+//! `http://127.0.0.1:<port>/callback`. Only IP literals in `127.0.0.0/8` and
+//! `[::1]` qualify, never the name `localhost`, which a resolver can point
+//! elsewhere.
 
 use std::net::IpAddr;
 
@@ -33,8 +24,7 @@ const LOOPBACK_SCHEME: &str = "http";
 /// Whether `url` may carry credentials.
 ///
 /// `true` for `https://` anywhere, and for `http://` on a loopback IP
-/// literal. Everything else - including `http://localhost`, which is a name
-/// and not a literal - is false.
+/// literal.
 pub fn is_secure(url: &Url) -> bool {
     match url.scheme() {
         SECURE_SCHEME => true,
@@ -43,14 +33,8 @@ pub fn is_secure(url: &Url) -> bool {
     }
 }
 
-/// Whether the URL's host is a loopback IP LITERAL.
-///
-/// The host text must PARSE as an IP address for this to be true, so a name
-/// can never reach the loopback branch. That is the point: resolving
-/// `localhost` here would reintroduce exactly the ambiguity the check
-/// exists to remove, since a resolver, a hosts file, or a DNS answer can
-/// make a name mean something else. Covers all of `127.0.0.0/8` and `::1`
-/// through `IpAddr::is_loopback`.
+/// Whether the URL's host is a loopback IP literal. A name is never
+/// resolved.
 fn is_loopback_literal(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
@@ -91,10 +75,8 @@ pub fn require_secure(url: &str, what: &'static str) -> Result<(), OAuthError> {
 
 /// Refuse a plaintext endpoint that came out of the credential file.
 ///
-/// Same rule as [`require_secure`], but reported as a STORED value rather
-/// than a configured one, because the remedy differs: a fresh `otl auth
-/// login` re-discovers the endpoints, whereas a bad `OUTLINE_URL` is edited
-/// by hand.
+/// Same rule as [`require_secure`], reported as a stored value because the
+/// remedy is a fresh `otl auth login`.
 pub fn require_stored_secure(
     url: &str,
     profile: &str,
@@ -112,9 +94,8 @@ pub fn require_stored_secure(
 
 /// Refuse a stored endpoint that does not belong to the instance in use.
 ///
-/// Discovery enforced this when the endpoint was first recorded; enforcing
-/// it again at use time means a credential file that was edited, or carried
-/// from another machine, cannot redirect a refresh token to a third party.
+/// Rechecked at use time, so an edited or copied credential file cannot
+/// redirect a refresh token to a third party.
 pub fn require_same_origin(
     url: &str,
     origin: &str,
@@ -153,7 +134,7 @@ mod tests {
         assert!(!secure("http://docs.example.com"));
         assert!(!secure("http://192.168.1.10:3000"));
         assert!(!secure("http://10.0.0.1"));
-        // A public address that merely LOOKS local is still remote.
+        // A public address that merely looks local is still remote.
         assert!(!secure("http://0.0.0.0:8080"));
     }
 
@@ -168,8 +149,6 @@ mod tests {
 
     #[test]
     fn the_name_localhost_is_not_a_loopback_literal() {
-        // `localhost` goes through the resolver, so a hosts file or a DNS
-        // answer can point it elsewhere. Only literals are trusted.
         assert!(!secure("http://localhost:8586"));
         assert!(!secure("http://localhost.localdomain"));
         assert!(!secure("http://127.0.0.1.evil.example.com"));

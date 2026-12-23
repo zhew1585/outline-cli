@@ -1,13 +1,9 @@
-//! Credential health reporting for `otl auth info` - and for `otl doctor`,
-//! which is owned elsewhere and is expected to call
-//! [`credential_health`] rather than re-derive any of this.
+//! Credential health reporting for `otl auth info` and `otl doctor`.
 //!
-//! The hard rule this module exists to enforce: a health report states
-//! WHERE credentials live, WHETHER they are protected, and WHICH KINDS are
-//! present - and never a credential value, nor any fragment of one. There
-//! is deliberately no code path here that can reach a token: the report is
-//! built from paths, permission bits, presence booleans and labels the
-//! server gave us for display.
+//! A report states where credentials live, whether they are protected and
+//! which kinds are present, never a credential value or a fragment of one.
+//! It is built only from paths, permission bits, presence booleans and
+//! display labels.
 
 use std::path::PathBuf;
 
@@ -45,19 +41,12 @@ pub struct CredentialHealth {
     pub permissions: Permissions,
     /// Whether the file may be used as it stands.
     pub usable: bool,
-    /// Whether the FILE's own contents could be read as a credential file.
-    /// `true` when there is no file yet: nothing is wrong with an absent one.
+    /// Whether the file's own contents could be read as a credential file.
+    /// `true` when there is no file yet.
     ///
-    /// Reported separately from [`CredentialHealth::usable`] because the two
-    /// answer different questions. `usable` is "may this store be used as it
-    /// stands", which folds in the DIRECTORY around the file; this is about
-    /// the file itself. `otl doctor` grades the two differently (a file it
-    /// cannot read blocks; a directory other users can write to is a
-    /// warning), so it needs them apart - and one cannot be derived from the
-    /// other, because a bad directory and a malformed file both leave
-    /// `usable` false with nothing to say which of them it was.
-    ///
-    /// One boolean about whether a parse succeeded. Nothing about content.
+    /// Separate from [`CredentialHealth::usable`], which also folds in the
+    /// directory: `otl doctor` grades a bad file and a bad directory
+    /// differently.
     pub file_readable: bool,
     /// Absolute path of the directory holding it.
     pub directory: PathBuf,
@@ -65,9 +54,8 @@ pub struct CredentialHealth {
     pub directory_mode: Option<String>,
     /// Why the directory is unusable, if it is.
     ///
-    /// Reported as well as the file's own state: a directory other users
-    /// can write to lets them replace the credential file or the refresh
-    /// lock, whatever the file's mode says.
+    /// A directory other users can write to lets them replace the credential
+    /// file or the refresh lock, whatever the file's mode says.
     pub directory_problem: Option<String>,
     /// One entry per profile that has anything stored.
     pub profiles: Vec<ProfileHealth>,
@@ -77,28 +65,22 @@ pub struct CredentialHealth {
 
 /// Inspect the credential file without revealing anything in it.
 ///
-/// A file that cannot be read - wrong permissions, corrupt, from a newer
-/// version - still produces a report: that is exactly when a user needs
-/// one. The failure surfaces as `usable: false` plus the permission state,
-/// and the profile list is simply empty.
+/// A file that cannot be read still produces a report, with
+/// `usable: false` and an empty profile list.
 pub fn credential_health(store: &CredentialStore) -> CredentialHealth {
     let permissions = store.permissions();
     let exists = !matches!(permissions, Permissions::Missing);
     let loaded = store.load().ok();
-    // Only reported when the directory is already there: a directory that
-    // does not exist yet is not a problem, it is a fresh installation.
+    // A directory that does not exist yet is a fresh installation.
     let directory_problem = store
         .dir()
         .is_dir()
         .then(|| crate::auth::secret_file::require_private_dir(store.dir()).err())
         .flatten()
-        // The CONDITION, not the error's own verdict: nothing is being
-        // refused here, and two of this report's consumers go on to read the
-        // file. See `StoreError::condition`.
+        // The condition, not the refusal: see `StoreError::condition`.
         .map(|error| error.condition());
-    // `exists` is symlink-aware (see `file_guard::permissions`), which is
-    // what makes this short-circuit safe: a dangling link is something AT
-    // the path, so the `loaded.is_none()` refusal is not skipped.
+    // `exists` is symlink-aware (see `file_guard::permissions`), so a
+    // dangling link still counts as unreadable.
     let file_readable = !exists || loaded.is_some();
     CredentialHealth {
         path: store.path().to_path_buf(),
@@ -116,12 +98,9 @@ pub fn credential_health(store: &CredentialStore) -> CredentialHealth {
 
 /// Whether `OUTLINE_API_KEY` is set in this environment.
 ///
-/// PRESENCE only, and never the value. This is a hygiene observation - the
-/// report says "there is a plaintext key in your environment", which is worth
-/// saying whether or not it is the one in use - and not a credential source:
-/// choosing and releasing a key belongs to the config gate, which scopes it
-/// to the selected profile. Reading it here to DECIDE anything is the bug
-/// this comment exists to prevent.
+/// Presence only, never the value. A hygiene observation, not a credential
+/// source: choosing a key belongs to the config gate, so this must never
+/// decide anything.
 fn global_env_key_is_set() -> bool {
     std::env::var(crate::config::ENV_API_KEY).is_ok_and(|value| !value.trim().is_empty())
 }
@@ -180,9 +159,6 @@ impl ProfileHealth {
 
 impl CredentialHealth {
     /// The health report as lines suitable for stdout.
-    ///
-    /// Composed exclusively from paths, booleans and authored labels: there
-    /// is no value in scope here that could be a credential.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = self.where_lines();
         lines.push(format!("usable:           {}", yes_no(self.usable)));
@@ -190,17 +166,8 @@ impl CredentialHealth {
         lines
     }
 
-    /// The same lines WITHOUT the store-wide `usable:` verdict.
-    ///
-    /// For a surface that grades the file and the directory separately and
-    /// states its own verdict for each: `otl doctor` warns about a directory
-    /// other users can write to and then reads the file anyway, so a
-    /// composite "usable: no" in its own detail block would contradict the
-    /// connectivity check two lines below it.
-    ///
-    /// The two renderings share every other line rather than being written
-    /// twice, so a field added to this report cannot appear in one and be
-    /// forgotten in the other.
+    /// The same lines without the store-wide `usable:` verdict, for
+    /// `otl doctor`, which grades the file and the directory separately.
     pub fn lines_without_verdict(&self) -> Vec<String> {
         let mut lines = self.where_lines();
         lines.extend(self.what_lines());
@@ -252,11 +219,8 @@ impl CredentialHealth {
 impl CredentialHealth {
     /// One line about the directory holding the credential file.
     ///
-    /// States the ACTUAL mode rather than a reassuring label. The security
-    /// criterion is "only the owner can write", which `0755` satisfies -
-    /// but calling `0755` "owner-only" would claim a stronger permission
-    /// state than the directory has, and a health report that overstates
-    /// protection is worse than one that says nothing.
+    /// States the actual mode rather than a label: `0755` passes the
+    /// "only the owner can write" rule but is not owner-only.
     fn describe_directory(&self) -> String {
         let path = self.directory.display();
         match (&self.directory_problem, &self.directory_mode) {
@@ -410,8 +374,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_directory_other_users_can_write_is_reported_as_a_problem() {
-        // A directory others can write to lets them swap the credential
-        // file or the refresh lock, whatever the file's own mode says.
         use std::os::unix::fs::PermissionsExt;
 
         let (dir, store) = scratch();
@@ -436,9 +398,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_0755_directory_is_reported_with_its_real_mode() {
-        // Allowed, because others cannot WRITE it - but it is not
-        // owner-only, and a health report that overstates protection is
-        // worse than one that says nothing.
+        // Allowed, since others cannot write it, but not owner-only.
         use std::os::unix::fs::PermissionsExt;
 
         let (dir, store) = scratch();
@@ -476,15 +436,12 @@ mod tests {
     }
 
     /// A file that cannot be parsed is distinguishable from a directory
-    /// problem, which is what lets `otl doctor` grade the two differently.
-    /// Both leave `usable` false, so `usable` alone cannot tell them apart.
+    /// problem; both leave `usable` false.
     #[test]
     fn an_unparsable_file_is_reported_as_unreadable_rather_than_as_a_directory_problem() {
         let (_dir, store) = scratch();
         populated(&store);
-        // Overwrites the CONTENT and keeps the 0600 mode the store created,
-        // so this is a file whose permissions are fine and whose contents
-        // are not.
+        // Keeps the 0600 mode; only the content is bad.
         std::fs::write(store.path(), b"this is not a credential file").unwrap();
 
         let health = credential_health(&store);
@@ -505,8 +462,7 @@ mod tests {
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
 
         let health = credential_health(&store);
-        // The other half of the pair above: the FILE is fine, the directory
-        // is not, and the report says which.
+        // The file is fine, the directory is not.
         assert!(health.file_readable, "{health:?}");
         assert!(health.directory_problem.is_some());
         assert!(!health.usable);
@@ -524,9 +480,8 @@ mod tests {
         );
     }
 
-    /// A dangling symlink is something AT the path that every read refuses,
-    /// so the report must not call the path empty and healthy:
-    /// `read_checked`'s `O_NOFOLLOW` open fails on such a path.
+    /// A dangling symlink is something at the path that every read refuses
+    /// (`read_checked` opens `O_NOFOLLOW`).
     #[cfg(unix)]
     #[test]
     fn a_dangling_symlink_is_a_file_problem_and_not_an_absent_file() {
@@ -545,9 +500,8 @@ mod tests {
         );
     }
 
-    /// A symlink to a perfectly good file is refused too, and for the same
-    /// reason: the read path opens `O_NOFOLLOW`. The permission state
-    /// describes the LINK, not the target it declines to follow.
+    /// A symlink to a sound file is refused too: the read path opens
+    /// `O_NOFOLLOW`.
     #[cfg(unix)]
     #[test]
     fn a_symlink_to_a_sound_file_is_also_a_file_problem() {
@@ -565,9 +519,6 @@ mod tests {
         assert!(health.profiles.is_empty(), "nothing may be read from it");
     }
 
-    /// The two renderings differ in exactly one line, and it is the
-    /// store-wide verdict: `doctor` grades the file and the directory
-    /// separately, so it must not print a composite one.
     #[test]
     fn the_verdict_free_rendering_drops_only_the_usable_line() {
         let (_dir, store) = scratch();
@@ -596,11 +547,8 @@ mod tests {
 
     // --- what a health report may print about a store error ----------
     //
-    // These live here rather than beside `StoreError` because the property
-    // they protect is THIS module's: `directory_problem` is a description,
-    // and a description must not carry the verdict of a path that refuses.
-    // `Display` keeps that verdict for the write path, which is where it is
-    // true.
+    // `directory_problem` describes; it must not carry the write path's
+    // "refusing" verdict.
 
     fn too_open() -> crate::auth::error::StoreError {
         crate::auth::error::StoreError::DirectoryTooOpen {
@@ -609,10 +557,8 @@ mod tests {
         }
     }
 
-    /// The two phrasings of one error, side by side, because the difference
-    /// is the whole point: `Display` is the WRITE path refusing, `condition`
-    /// is a report describing. A health report that says "refusing to use
-    /// it" and then reads the file contradicts itself.
+    /// `Display` is the write path refusing; `condition` is a report
+    /// describing.
     #[test]
     fn the_display_refuses_and_the_condition_only_describes() {
         let displayed = too_open().to_string();
@@ -624,7 +570,7 @@ mod tests {
             !condition.contains("refusing"),
             "a description must not carry the write path's verdict: {condition}"
         );
-        // The FACTS survive: which directory, what mode, what it means.
+        // The facts survive.
         assert!(
             condition.contains("/home/u/.config/outline-cli"),
             "{condition}"
@@ -654,8 +600,7 @@ mod tests {
         );
     }
 
-    /// A variant that carries no verdict keeps its own message, so nothing
-    /// is lost by describing it.
+    /// A variant that carries no verdict keeps its own message.
     #[test]
     fn a_verdict_free_variant_describes_itself() {
         let error = crate::auth::error::StoreError::Parse {

@@ -1,9 +1,8 @@
 //! PKCE (RFC 7636) and the CSRF `state`.
 //!
-//! `otl` registers as a PUBLIC client: there is no client secret to prove
-//! who redeems an authorization code, so PKCE is the only thing that binds
-//! the code to the process that asked for it. `S256` only - `plain` puts
-//! the verifier in the authorization request, which defeats the point.
+//! `otl` is a public client with no secret, so PKCE is what binds the
+//! authorization code to the process that asked for it. `S256` only: `plain`
+//! puts the verifier in the authorization request.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -56,9 +55,7 @@ impl Pkce {
 }
 
 impl fmt::Debug for Pkce {
-    /// Manual impl: the verifier must never appear in Debug output. The
-    /// challenge is public but is withheld too, since printing it next to
-    /// a redaction marker only invites confusion.
+    /// Manual impl: the verifier must never appear in Debug output.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Pkce").finish_non_exhaustive()
     }

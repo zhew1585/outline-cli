@@ -1,32 +1,18 @@
 //! The filesystem primitives every credential write and read goes through.
 //!
-//! Six rules, none of them negotiable:
-//!
-//! 1. A file holding credentials is CREATED with owner-only permissions.
-//!    There is no create-then-`chmod` window, because the permission bits
-//!    are part of the `open(2)` call.
-//! 2. Reads validate permissions first. A file group- or world-accessible
-//!    is refused with a fix command, never silently used and never
-//!    silently tightened.
-//! 3. Writes are atomic: a temporary sibling in the same directory (also
-//!    created owner-only) is written, fsynced, then renamed over the
-//!    target, and the directory entry is fsynced too. A killed process
-//!    leaves either the old file or the new one, never a half-written one.
-//!    `rename` also carries the temp file's own permission bits onto the
-//!    destination, so an atomic write can never widen access.
-//! 4. Nothing is trusted by PATHNAME. A credential path is opened with
-//!    `O_NOFOLLOW | O_NONBLOCK` and then validated on the resulting
-//!    DESCRIPTOR: regular file, owned by us, owner-only. That is what makes
-//!    a symlinked credential path a refusal instead of a redirect, and a
-//!    FIFO a refusal instead of a hang - `open` on a blocking FIFO would
-//!    otherwise wait forever, before any check could run.
-//! 5. The containing directory is validated the same way, because a
-//!    directory another user can write to lets them swap any file inside
-//!    it - including the lock file that makes token refresh single-flight.
-//! 6. Windows has no POSIX permission bits. Rather than pretend, this
-//!    module reports [`Permissions::NotApplicable`] there and the CLI says
-//!    out loud that protection rests on the per-user ACL of the profile
-//!    directory.
+//! 1. Credential files are created owner-only: the mode is part of the
+//!    `open(2)` call, so there is no create-then-`chmod` window.
+//! 2. Reads refuse a group- or world-accessible file with a fix command,
+//!    never using or tightening it silently.
+//! 3. Writes are atomic: an owner-only temporary sibling is written,
+//!    fsynced and renamed over the target, then the directory is fsynced.
+//! 4. Checks run on the opened descriptor, not the pathname. Opening with
+//!    `O_NOFOLLOW | O_NONBLOCK` makes a symlink a refusal instead of a
+//!    redirect, and a FIFO a refusal instead of a hang.
+//! 5. The containing directory must not be writable by other users, who
+//!    could otherwise swap any file in it, including the refresh lock.
+//! 6. Windows has no POSIX permission bits, so this reports
+//!    [`Permissions::NotApplicable`] there.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -41,16 +27,11 @@ use crate::auth::file_guard::classify;
 #[cfg(unix)]
 use crate::auth::paths::FILE_MODE;
 
-/// Maximum accepted size of a credential file.
-///
-/// The file holds a handful of tokens; anything larger is corruption or an
-/// attempt to make the CLI allocate without bound.
+/// Maximum accepted size of a credential file; anything larger is
+/// corruption or an attempt to make the CLI allocate without bound.
 pub const MAX_CREDENTIAL_FILE_BYTES: u64 = 1024 * 1024;
 
 /// How many temporary names are tried before giving up.
-///
-/// The name embeds process id plus randomness, so a collision means either
-/// exceptional bad luck or a hostile directory; either way, bounded.
 const TEMP_NAME_ATTEMPTS: u32 = 8;
 
 /// Bytes of randomness in a temporary file name.
@@ -58,14 +39,11 @@ const TEMP_NAME_BYTES: usize = 8;
 
 /// Read a credential file after validating what was actually opened.
 ///
-/// Returns `Ok(None)` when the file does not exist - an absent credential
-/// file is the normal state of a fresh installation, not an error.
+/// Returns `Ok(None)` when the file does not exist.
 ///
-/// Every check runs against the OPENED DESCRIPTOR, never the pathname: the
-/// open itself refuses to traverse a symlink and refuses to block on a
-/// FIFO, and the descriptor is then required to be a regular file owned by
-/// this user with owner-only permissions. A path swapped between check and
-/// read therefore cannot get past any of it.
+/// The opened descriptor must be a regular file owned by this user with
+/// owner-only permissions, so a path swapped between check and read cannot
+/// get past it.
 pub fn read_checked(path: &Path) -> Result<Option<String>, StoreError> {
     let file = match open_secret_read(path) {
         Ok(Some(file)) => file,
@@ -90,17 +68,9 @@ pub fn read_checked(path: &Path) -> Result<Option<String>, StoreError> {
 ///
 /// `Ok(None)` means the file is simply not there.
 ///
-/// Unix uses `O_NOFOLLOW | O_NONBLOCK`:
-///
-/// - `O_NOFOLLOW` makes a symlinked credential path an error (`ELOOP`)
-///   instead of a silent redirect to whatever it points at. Checking with
-///   `symlink_metadata` first would leave a window; refusing in the open
-///   itself leaves none.
-/// - `O_NONBLOCK` matters because `open` on a FIFO with no writer BLOCKS
-///   FOREVER, before any permission or type check can run. A 0600 FIFO left
-///   at the credential path would hang every command that needs
-///   credentials. With `O_NONBLOCK` the open returns and the type check
-///   rejects it. For a regular file the flag has no effect on reads.
+/// `O_NOFOLLOW` turns a symlink into `ELOOP` in the open itself, leaving no
+/// check-then-open window. `O_NONBLOCK` stops `open` on a FIFO with no
+/// writer from blocking forever before the type check can run.
 #[cfg(unix)]
 fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
     use rustix::fs::{Mode, OFlags};
@@ -132,8 +102,7 @@ fn describe_open_failure(error: rustix::io::Errno) -> String {
 
 /// Open a credential file for reading (no Unix open flags available).
 ///
-/// Windows has neither `O_NOFOLLOW` nor FIFOs at a filesystem path, and
-/// reparse-point traversal is governed by the directory ACL instead. The
+/// Windows has neither `O_NOFOLLOW` nor FIFOs at a filesystem path. The
 /// regular-file check on the opened handle still applies.
 #[cfg(not(unix))]
 fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
@@ -148,10 +117,6 @@ fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
 }
 
 /// Require an opened credential file to be a regular file owned by us.
-///
-/// A directory, device, socket or FIFO at the credential path is never
-/// something this program wrote, and neither is a file belonging to another
-/// user. Both mean the path is not what it claims to be.
 #[cfg(unix)]
 fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
@@ -234,17 +199,12 @@ fn read_capped(file: File, path: &Path) -> Result<Option<String>, StoreError> {
 
 /// Write `contents` to `path` atomically, owner-only.
 ///
-/// Sequence: create an owner-only temporary sibling, write, fsync, rename
-/// over the target, then fsync the directory so the rename itself is
-/// durable. Any failure removes the temporary file; the target is either
-/// untouched or fully replaced.
+/// Any failure removes the temporary file; the target is either untouched
+/// or fully replaced.
 ///
-/// The final directory fsync is NOT best-effort. A refresh token rotates on
-/// every use, so the server has already retired the old one by the time
-/// this runs: reporting success while the rename may still be lost to a
-/// power failure would leave a credential file that reverts to a token the
-/// server rejects. If durability cannot be confirmed, the caller has to
-/// hear about it.
+/// The directory fsync is not best-effort: the server has already retired
+/// the old refresh token, so a rename lost to a crash would revert the file
+/// to a dead token.
 pub fn write_atomic(path: &Path, contents: &str) -> Result<(), StoreError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     ensure_dir(dir)?;
@@ -272,8 +232,8 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), StoreError> {
 
 /// Create the owner-only temporary sibling an atomic write goes through.
 ///
-/// `create_new` is what makes this safe: the file must not already exist,
-/// so a pre-planted symlink or a stale temp file cannot be written through.
+/// `create_new` means a pre-planted symlink or stale temp file cannot be
+/// written through.
 fn create_temp(dir: &Path, target: &Path) -> Result<(File, PathBuf), StoreError> {
     let stem = target
         .file_name()
@@ -311,8 +271,6 @@ fn open_owner_only(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // Permission bits belong to the open() call: creating the file and
-        // then chmod-ing it would leave a window in which it is readable.
         options.mode(FILE_MODE);
     }
     options.open(path)
@@ -320,15 +278,9 @@ fn open_owner_only(path: &Path) -> std::io::Result<File> {
 
 /// Open (creating if needed) an owner-only file for locking purposes.
 ///
-/// The lock file carries no content, but the LOCK IS THE SAFETY PROPERTY:
-/// it is what stops two processes from spending the same single-use refresh
-/// token. So the same checks a credential file gets apply here too - the
-/// opened descriptor must be a regular file owned by this user, with no
-/// group or other access - and the containing directory must not be
-/// writable by anyone else, which is what `ensure_dir` enforces.
-///
-/// Without those checks another local user could plant a lock file, or
-/// replace one, and two processes would each believe they hold the lock.
+/// The lock stops two processes from spending the same single-use refresh
+/// token, so it gets the same checks as a credential file. Otherwise another
+/// local user could plant or replace it.
 pub fn open_or_create_owner_only(path: &Path) -> Result<File, StoreError> {
     if let Some(dir) = path.parent() {
         ensure_dir(dir)?;
@@ -386,13 +338,10 @@ fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
 
 /// Whether `path` still names the same file as `file`.
 ///
-/// Locks live on an inode, but the pathname is what other processes resolve.
-/// If someone unlinks or renames the lock path after we locked it, the next
-/// process creates a NEW inode, locks that, and both believe they hold the
-/// lock - which is exactly the state the refresh single-flight exists to
-/// prevent. Comparing device and inode after acquiring the lock turns that
-/// split into a detected error. The directory being owner-writable-only
-/// means only this user (or root) can even attempt it.
+/// Locks live on an inode, but other processes resolve the pathname. If the
+/// lock path is unlinked or renamed after locking, the next process locks a
+/// new inode and both believe they hold the lock; comparing device and inode
+/// detects that.
 #[cfg(unix)]
 pub fn still_same_file(file: &File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -434,10 +383,7 @@ fn remove_quietly(path: &Path) {
 
 /// Flush the directory entry so a completed rename survives a crash.
 ///
-/// Unix: failures propagate. `fsync` on a directory descriptor is what
-/// makes the rename durable, and a caller that just rotated a single-use
-/// refresh token must not be told the write succeeded when it might not
-/// have landed.
+/// Failures propagate: see `write_atomic`.
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> Result<(), StoreError> {
     let failed = |reason: String| StoreError::Write {
@@ -454,9 +400,7 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 /// Flush the directory entry (no-op off Unix).
 ///
 /// Windows has no directory descriptor to fsync: `File::open` on a
-/// directory fails outright, so there is nothing to propagate. Its
-/// `MoveFileEx` replace is atomic with respect to readers regardless, which
-/// is the property the credential file depends on.
+/// directory fails. Its `MoveFileEx` replace is atomic for readers anyway.
 #[cfg(not(unix))]
 fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
     Ok(())
@@ -474,8 +418,7 @@ fn nonce() -> Result<String, StoreError> {
 
 /// Render a path for an error message.
 ///
-/// Lossy on purpose: a path that is not valid UTF-8 must still produce a
-/// usable message rather than a different, worse error.
+/// Lossy, so a non-UTF-8 path still produces a usable message.
 pub fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -519,15 +462,13 @@ mod tests {
     }
 
     // "an atomic write leaves no temporary file behind" needs directory
-    // enumeration, which the startup guard forbids anywhere under
-    // `crates/*/src` (a runtime source has no data files to discover). The
-    // check therefore lives in `tests/credential_hygiene.rs`.
+    // enumeration, which the startup guard forbids here, so it lives in
+    // `tests/credential_hygiene.rs`.
 
     #[cfg(unix)]
     #[test]
     fn rewriting_a_wide_open_file_narrows_it_back_to_0600() {
-        // rename(2) carries the temp file's own bits, so an atomic write
-        // can never leave the destination wider than it created it.
+        // rename(2) carries the temp file's own bits.
         use std::os::unix::fs::PermissionsExt;
 
         let dir = scratch();
@@ -581,7 +522,7 @@ mod tests {
         assert!(text.contains("0640"), "mode missing: {text}");
         assert!(text.contains("chmod 600"), "fix command missing: {text}");
         assert!(!text.contains("tok"), "content leaked: {text}");
-        // And it is NOT auto-repaired.
+        // And it is not auto-repaired.
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640, "permissions were silently changed");
     }
@@ -623,13 +564,11 @@ mod tests {
         assert!(error.to_string().contains("larger than"), "{error}");
     }
 
-    // --- finding [15]: what is actually at the path --------------------
+    // --- what is actually at the path ---------------------------------
 
     #[cfg(unix)]
     #[test]
     fn a_symlinked_credential_path_is_refused_not_followed() {
-        // A link is not a credential file. Following it would read - and,
-        // on the next write, replace by rename - whatever it points at.
         let dir = scratch();
         let decoy = dir.path().join("decoy.toml");
         write_atomic(&decoy, "api_key = \"decoy\"\n").unwrap();
@@ -645,15 +584,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_at_the_credential_path_is_refused_without_hanging() {
-        // Without O_NONBLOCK, `open` on a FIFO with no writer blocks
-        // forever - before any permission or type check could run - and
-        // every command needing credentials would hang. The test itself
-        // would hang too if that regressed.
+        // This test hangs if O_NONBLOCK regresses.
         let dir = scratch();
         let path = dir.path().join("credentials.toml");
-        // Owner-only, so the permission check alone would wave it through:
-        // only the file-TYPE check can reject it. Created with mkfifo(1)
-        // because this is a test-only need.
+        // Owner-only, so only the file-type check can reject it.
         let made = std::process::Command::new("mkfifo")
             .arg("-m")
             .arg("600")
@@ -682,13 +616,11 @@ mod tests {
         assert!(error.to_string().contains("directory"), "{error}");
     }
 
-    // --- finding [11]: the containing directory ------------------------
+    // --- the containing directory -------------------------------------
 
     #[cfg(unix)]
     #[test]
     fn a_world_writable_credential_directory_is_refused() {
-        // Write access to the directory is enough to swap the credential
-        // file or the refresh lock, whatever the files' own modes say.
         use std::os::unix::fs::PermissionsExt;
 
         let dir = scratch();
@@ -714,9 +646,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_conventional_world_readable_config_directory_is_fine() {
-        // `~/.config` is 0755 nearly everywhere. Read access to the
-        // directory reveals no credential - the files are 0600 - so
-        // refusing it would break the tool for no security gain.
+        // `~/.config` is 0755 nearly everywhere, and read access reveals no
+        // credential.
         use std::os::unix::fs::PermissionsExt;
 
         let dir = scratch();
@@ -728,14 +659,11 @@ mod tests {
         let _ = fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700));
     }
 
-    // --- finding [10]: durability is reported --------------------------
+    // --- durability is reported ---------------------------------------
 
     #[cfg(unix)]
     #[test]
     fn a_write_into_an_unwritable_directory_reports_failure() {
-        // Whatever goes wrong, `write_atomic` must not return Ok: a caller
-        // that just rotated a single-use refresh token relies on that, and
-        // silence would leave a credential file holding a dead token.
         use std::os::unix::fs::PermissionsExt;
 
         let dir = scratch();
