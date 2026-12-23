@@ -6,7 +6,7 @@ This project is pre-1.0: breaking changes may land in a minor release until 1.0.
 `otl api <operation>` is explicitly excluded from that promise — its shape is the server's, not this CLI's.
 The curated commands, the exit-code table and the `--json` shapes are the contract.
 
-## 0.2.2 - Unreleased
+## 0.2.2 - 2026-12-23
 
 - **Breaking:** `docs list`, `docs search`, `collections list`, `users list` and `comments list` return 25 rows by default, in the table and in `--json`.
   They used to fetch every page: 24 seconds for about 3,400 documents, now one request.
