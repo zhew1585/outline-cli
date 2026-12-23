@@ -81,7 +81,7 @@ if [ "$WITH_LINUX" = 1 ]; then
     -v "$PWD":/w -v "$PWD/target/linux":/linux-target \
     -v "$PWD/target/linux-cargo":/linux-cargo -w /w \
     -e CARGO_TARGET_DIR=/linux-target -e CARGO_HOME=/linux-cargo \
-    rust:1.98-slim \
+    rust:1-slim \
     cargo test --workspace
 fi
 
