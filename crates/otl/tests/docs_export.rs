@@ -164,6 +164,58 @@ async fn every_page_of_the_collection_is_exported() {
     assert_eq!(tree(&out).len(), 101);
 }
 
+/// A listing row that carries the document's markdown, as Outline's do.
+fn row_with_text(index: usize) -> Value {
+    let mut listed = row(&format!("d{index}"), &format!("Doc {index}"), None);
+    listed["text"] = json!(format!("listed body {index}"));
+    listed["urlId"] = json!(format!("url{index}"));
+    listed["revision"] = json!(3);
+    listed
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_that_carry_their_markdown_are_written_without_a_request_each() {
+    let server = MockServer::start().await;
+    for (offset, rows) in [(0, 0..100), (100, 100..101)] {
+        Mock::given(method("POST"))
+            .and(request_path("/api/documents.list"))
+            .and(body_partial_json(json!({ "offset": offset })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": rows.map(row_with_text).collect::<Vec<_>>(),
+                "pagination": { "offset": offset, "limit": 100 },
+            })))
+            .mount(&server)
+            .await;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("export");
+    let uri = server.uri();
+    let target = out.clone();
+    let assert = blocking(move || {
+        otl_at(&uri)
+            .args(["docs", "export", "--collection", COLLECTION, "--out"])
+            .arg(&target)
+            .assert()
+    })
+    .await;
+    assert.success();
+
+    assert_eq!(tree(&out).len(), 101);
+    let calls = server.received_requests().await.unwrap();
+    let info = calls
+        .iter()
+        .filter(|call| call.url.path() == "/api/documents.info")
+        .count();
+    assert_eq!(info, 0, "a listed body was fetched again");
+    assert_eq!(
+        std::fs::read_to_string(out.join("Doc 100.md")).unwrap(),
+        "---\noutline_id: \"d100\"\noutline_url_id: \"url100\"\ntitle: \"Doc 100\"\n\
+         revision: 3\nupdated_at: \"2026-08-01T00:00:00.000Z\"\n---\n\n\
+         # Doc 100\n\nlisted body 100\n"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_failing_document_exits_9_and_the_rest_are_written() {
     let server = MockServer::start().await;

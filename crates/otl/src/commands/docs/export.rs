@@ -2,16 +2,19 @@
 //!
 //! The collection is enumerated with auto-pagination, the tree is rebuilt
 //! from `parentDocumentId`, and each document becomes one markdown file
-//! named through [`crate::export`]. Each file opens with the
+//! named through [`crate::export`]. A file is written from its listing row,
+//! which carries the markdown; only a row without it costs a request. Each file opens with the
 //! [`super::frontmatter`] block, since a file name cannot be turned back
 //! into a document id. A failing document does not end the export:
 //! failures are summarized and become exit code 9 (partial failure).
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
 use clap::Args;
+use serde_json::Value;
 
 use crate::config::Overrides;
 use crate::exit::CliError;
@@ -30,7 +33,8 @@ use super::tree::{self, Plan};
 
 /// Operation that enumerates a collection's documents (auto-paginated).
 const LIST_OPERATION: &str = "documents.list";
-/// Operation that fetches one document's markdown.
+/// Operation that fetches one document's markdown, for a listing row that
+/// came without it.
 const INFO_OPERATION: &str = "documents.info";
 /// Extension of every written file.
 const EXTENSION: &str = "md";
@@ -40,8 +44,9 @@ const MAX_LISTED_FAILURES: usize = 20;
 /// Arguments for `otl docs export`.
 #[derive(Debug, Args)]
 #[command(after_long_help = "API contracts:
-  This command enumerates documents with documents.list and fetches each
-  document with documents.info.
+  This command enumerates documents with documents.list and writes each
+  one from its listing row. documents.info is called only for a row that
+  came without its markdown.
 
   Inspect them with:
     otl api describe documents.list --json
@@ -322,7 +327,7 @@ impl<'a> Export<'a> {
     fn write_document(&mut self, dir: &Dir, plan: &Plan<'_>, node: usize, stem: &str) {
         let id = plan.id(node);
         let file_name = format!("{stem}.{EXTENSION}");
-        let markdown = match self.fetch_markdown(id) {
+        let markdown = match self.markdown(plan.row(node), id) {
             Ok(markdown) => markdown,
             Err(error) => {
                 self.fail(id, error.to_string());
@@ -375,6 +380,19 @@ impl<'a> Export<'a> {
         self.stray.push(stray.display().to_string());
     }
 
+    /// The file contents for document `id`, from its listing `row` when that
+    /// carries the markdown, else from one `documents.info` request.
+    fn markdown(&self, row: Option<&Value>, id: &str) -> Result<String, CliError> {
+        let document = match row.filter(|row| fields::string_at(row, "/text").is_some()) {
+            Some(row) => Cow::Borrowed(row),
+            None => {
+                let args = [("id".to_string(), id.to_string())];
+                Cow::Owned(self.session.call_data(INFO_OPERATION, &args)?)
+            }
+        };
+        self.file_contents(&document)
+    }
+
     /// The file contents for one document: the frontmatter block, then the
     /// markdown with a title heading.
     ///
@@ -382,11 +400,9 @@ impl<'a> Export<'a> {
     /// the body already opens with one. A missing or null `text` is an
     /// error, since the file would look like an empty document; an empty
     /// string is written as is.
-    fn fetch_markdown(&self, id: &str) -> Result<String, CliError> {
-        let args = [("id".to_string(), id.to_string())];
-        let document = self.session.call_data(INFO_OPERATION, &args)?;
-        let title = fields::string_at(&document, "/title").unwrap_or_default();
-        let text = fields::string_at(&document, "/text").ok_or_else(|| {
+    fn file_contents(&self, document: &Value) -> Result<String, CliError> {
+        let title = fields::string_at(document, "/title").unwrap_or_default();
+        let text = fields::string_at(document, "/text").ok_or_else(|| {
             CliError::failure(anyhow!(
                 "the server returned no markdown body for this document; \
                  refusing to write a file that would look like an empty one"
@@ -399,7 +415,7 @@ impl<'a> Export<'a> {
         };
         let Some(block) = self
             .front_matter
-            .then(|| frontmatter::block(&document))
+            .then(|| frontmatter::block(document))
             .flatten()
         else {
             return Ok(body);
