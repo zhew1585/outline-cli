@@ -218,21 +218,12 @@ fn on_unix_the_report_states_the_actual_mode() {
     let store = seed(dir.path());
     let rendered = report::credential_health(&store).lines().join("\n");
     assert!(rendered.contains("0600"), "{rendered}");
-    assert!(
-        !rendered.contains("no POSIX permission bits"),
-        "the Windows caveat must not appear on Unix: {rendered}"
-    );
 }
 
 #[test]
 fn the_platform_permission_description_matches_the_platform() {
-    // One assertion that holds on every target: the description never
-    // claims a mode the platform cannot express.
     let describe_missing = Permissions::Missing.describe();
     assert!(describe_missing.contains("does not exist"));
-
-    let describe_na = Permissions::NotApplicable.describe();
-    assert!(!describe_na.contains("0600"));
 }
 
 #[test]

@@ -37,8 +37,6 @@ pub enum Permissions {
     },
     /// The file does not exist yet.
     Missing,
-    /// Windows: POSIX permission bits do not exist on this platform.
-    NotApplicable,
     /// Metadata could not be read.
     Unknown {
         /// I/O failure description.
@@ -56,10 +54,6 @@ impl Permissions {
                 format!("{mode} - TOO OPEN, other users can read it; run `chmod 600` on it")
             }
             Self::Missing => "file does not exist yet".to_string(),
-            Self::NotApplicable => "not applicable on Windows: this platform has no POSIX \
-                 permission bits, so otl does not set any. Protection relies \
-                 entirely on the per-user ACL of your profile directory."
-                .to_string(),
             Self::Unknown { reason } => format!("could not be determined ({reason})"),
         }
     }

@@ -66,29 +66,6 @@ fn identity_of(metadata: &std::fs::Metadata) -> Option<FileId> {
     }
 }
 
-/// Whether a directory's entries were actually flushed to disk.
-///
-/// A separate value rather than a bare `Ok` so that "flushed" and "could not
-/// be flushed on this platform" cannot be confused for each other by a
-/// caller reporting durability to a backup script.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Each variant is constructed on exactly one side of the `cfg` in
-/// [`flush_directory`], so on any given target the other one looks dead.
-/// The `allow`s say so per target rather than letting a real variant be
-/// deleted for looking unused on the machine someone happens to build on -
-/// and `-D warnings` on the CI matrix means an unsilenced one fails the
-/// build for the OTHER platform.
-pub enum Durability {
-    /// The directory's entries were fsynced.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    Flushed,
-    /// This platform offers no way to flush a directory through the
-    /// standard library, so nothing can be claimed about whether the names
-    /// written survive a crash.
-    #[cfg_attr(unix, allow(dead_code))]
-    Unconfirmed,
-}
-
 /// A directory of the output tree, pinned to the entry it named when it was
 /// opened.
 #[derive(Debug, Clone)]
@@ -196,11 +173,7 @@ impl Dir {
     /// crash; the directory entry that gives it a name is separate
     /// metadata. Without this, a power loss right after a successful export
     /// can leave the backup missing files whose data was already durable.
-    ///
-    /// Returns [`Durability::Unconfirmed`] on platforms that cannot flush a
-    /// directory, so the caller reports the gap rather than silently
-    /// treating it as a success. The verification happens everywhere.
-    pub fn sync(&self) -> Result<Durability, String> {
+    pub fn sync(&self) -> Result<(), String> {
         self.verify()?;
         flush_directory(&self.path)
     }
@@ -212,12 +185,11 @@ impl Dir {
 /// be created to reach it - the name of a directory lives in its PARENT, so
 /// flushing only the directory that holds the documents would leave the
 /// directory holding that directory unflushed.
-pub fn flush_directory(path: &Path) -> Result<Durability, String> {
+pub fn flush_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         std::fs::File::open(path)
             .and_then(|dir| dir.sync_all())
-            .map(|()| Durability::Flushed)
             .map_err(|error| format!("cannot flush the directory: {}", error.kind()))
     }
 }

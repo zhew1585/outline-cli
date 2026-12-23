@@ -63,10 +63,7 @@
 //!
 //! Renaming or linking a file into place makes it visible, not durable: the
 //! directory entry is separate metadata. Directories are therefore fsynced,
-//! and the outcome is a [`super::dir::Durability`] value rather than a bare
-//! `Ok`, so a
-//! platform where the flush cannot be performed reports that instead of
-//! being indistinguishable from one where it succeeded.
+//! and a flush that fails is reported rather than ignored.
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};

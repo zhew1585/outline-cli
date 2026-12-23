@@ -1,6 +1,6 @@
 //! The filesystem primitives every credential write and read goes through.
 //!
-//! Six rules, none of them negotiable:
+//! Five rules, none of them negotiable:
 //!
 //! 1. A file holding credentials is CREATED with owner-only permissions.
 //!    There is no create-then-`chmod` window, because the permission bits
@@ -23,10 +23,6 @@
 //! 5. The containing directory is validated the same way, because a
 //!    directory another user can write to lets them swap any file inside
 //!    it - including the lock file that makes token refresh single-flight.
-//! 6. Windows has no POSIX permission bits. Rather than pretend, this
-//!    module reports [`Permissions::NotApplicable`] there and the CLI says
-//!    out loud that protection rests on the per-user ACL of the profile
-//!    directory.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -686,16 +682,5 @@ mod tests {
     fn remove_treats_an_absent_file_as_removed() {
         let dir = scratch();
         remove(&dir.path().join("nope.toml")).unwrap();
-    }
-
-    #[test]
-    fn permission_description_for_windows_does_not_claim_bits_were_set() {
-        let text = Permissions::NotApplicable.describe();
-        assert!(text.contains("no POSIX permission bits"), "{text}");
-        assert!(text.contains("ACL"), "{text}");
-        assert!(
-            !text.contains("0600"),
-            "claims a mode it did not set: {text}"
-        );
     }
 }
