@@ -17,7 +17,7 @@
 #
 # The musl leg runs on ubuntu-22.04, the runner the generated release.yml
 # builds it on, not ubuntu-latest: aws-lc-sys compiles C, so the size moves
-# with the runner's gcc, and this target has only ~38 KB of headroom under
+# with the runner's gcc, and this target has only ~34 KB of headroom under
 # the 5 MB promise. It doubles as a pre-merge proof that the static build
 # still links.
 #
