@@ -3,10 +3,11 @@
 //! The collection is enumerated with auto-pagination, the tree is rebuilt
 //! from `parentDocumentId`, and each document becomes one markdown file
 //! named through [`crate::export`]. A file is written from its listing row,
-//! which carries the markdown; only a row without it costs a request. Each file opens with the
-//! [`super::frontmatter`] block, since a file name cannot be turned back
-//! into a document id. A failing document does not end the export:
-//! failures are summarized and become exit code 9 (partial failure).
+//! which carries the markdown; only a row without it costs a request. Each
+//! file opens with the [`super::frontmatter`] block, since a file name
+//! cannot be turned back into a document id. A failing document does not
+//! end the export: failures are summarized and become exit code 9 (partial
+//! failure).
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};

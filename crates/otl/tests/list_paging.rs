@@ -249,13 +249,18 @@ async fn all_fetches_every_page() {
 #[tokio::test(flavor = "multi_thread")]
 async fn all_past_the_page_cap_prints_the_rows_and_exits_9() {
     // A server that pages one row at a time reaches the CLI's 100-page cap
-    // after 100 rows.
+    // after 100 rows. The forms run side by side: at the request pace the
+    // CLI keeps, each one takes about ten seconds.
+    let mut runs = tokio::task::JoinSet::new();
     for form in FORMS {
         let table = Table {
             max_page: 1,
             ..Table::of(200)
         };
-        let run = run(form, table, &["--all"]).await;
+        runs.spawn(async move { (form, run(form, table, &["--all"]).await) });
+    }
+    while let Some(finished) = runs.join_next().await {
+        let (form, run) = finished.unwrap();
         let name = form.args.join(" ");
         assert_eq!(run.code(), Some(9), "{name}: {}", run.stderr());
         assert_eq!(run.ids(), ids(0, 100), "{name}");
