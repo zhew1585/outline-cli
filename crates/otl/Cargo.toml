@@ -2,7 +2,7 @@
 # (`otl` is taken on crates.io); only the binary is named `otl`.
 [package]
 name = "outline-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "Outline CLI (otl): UX layer over the generic engine"
 edition.workspace = true
 license.workspace = true
