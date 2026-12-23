@@ -13,6 +13,18 @@
 #
 # NOTE on dtolnay/rust-toolchain: when pinned to a SHA the toolchain is no
 # longer carried by the ref, so `with: toolchain: stable` is mandatory.
+#
+# macOS runner: the `macos-latest` legs run on `homemac`, the maintainer's
+# self-hosted arm64 Mac, because hosted macOS arm64 runners were repeatedly
+# unavailable. The matrix value stays `macos-latest` so the required check
+# names do not change. A pull request from a fork keeps the hosted runner.
+# That fallback is a convenience, not a security boundary: a fork controls
+# its own copy of this file. The boundary is the repository setting that
+# holds every outside contributor's workflow run for approval, so read a
+# fork's `.github/` changes before approving it.
+# rust-cache is skipped on homemac: its post step prunes CARGO_HOME, which
+# suits a throwaway runner and not a machine that keeps its state.
+# The release workflow stays on hosted runners.
 name: CI
 
 on:
@@ -34,7 +46,7 @@ jobs:
         # The shipped platforms. Re-add windows-latest here when that target
         # ships again.
         os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'homemac' || matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
@@ -42,6 +54,7 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: runner.environment == 'github-hosted'
       - name: rustfmt
         run: cargo fmt --all --check
       - name: clippy
@@ -105,16 +118,18 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'homemac' || matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: runner.environment == 'github-hosted'
       - name: install hyperfine (macOS)
         if: runner.os == 'macOS'
-        run: brew install hyperfine
+        # homemac already has it; the hosted fallback does not.
+        run: command -v hyperfine >/dev/null || brew install hyperfine
       - name: install hyperfine (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes hyperfine
@@ -147,11 +162,12 @@ jobs:
     # On macOS only: this job compiles the crate and runs the resulting
     # binary against a live workspace, and one shipped platform is enough to
     # exercise the workspace. The test matrix already keeps Linux building.
+    # It runs on homemac unconditionally: it never runs for a pull request.
     name: contract tests (real workspace)
     if: >-
       github.event_name == 'push' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
-    runs-on: macos-latest
+    runs-on: homemac
     steps:
       - name: check for contract-test credentials
         id: creds
@@ -172,8 +188,6 @@ jobs:
         if: steps.creds.outputs.present == 'true'
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: steps.creds.outputs.present == 'true'
       - name: run contract smoke tests
         if: steps.creds.outputs.present == 'true'
         env:
