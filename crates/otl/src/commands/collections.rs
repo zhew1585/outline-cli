@@ -1,8 +1,9 @@
 //! `otl collections`: list, create, update and delete.
 //!
-//! The list is auto-paginated. Outline's collection object has no document
-//! count, so the table derives one with an extra `collections.documents`
-//! request per collection; `--json` prints the server's rows untouched.
+//! The list follows the one-page rule of [`PageArgs`]. Outline's collection
+//! object has no document count, so with `--counts` the table derives one
+//! with an extra `collections.documents` request per collection; `--json`
+//! prints the server's rows untouched.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,6 +15,7 @@ use crate::commands::output;
 use crate::config::Overrides;
 use crate::exit::CliError;
 use crate::fields::{self, Column, COMPUTED};
+use crate::paging::PageArgs;
 use crate::render::{self, OutputMode};
 use crate::session::{self, Session};
 use crate::stdio;
@@ -32,8 +34,8 @@ const CAPPED_MARKER: &str = "+";
 /// response cannot make the walk endless.
 const MAX_COUNTED_NODES: usize = 100_000;
 
-/// The curated columns, in display order. The count is filled in
-/// separately (the API has no such field).
+/// The curated columns, in display order. The count column is shown only
+/// with `--counts`, and filled in separately (the API has no such field).
 const COLUMNS: &[Column] = &[
     Column::plain("NAME", "/name"),
     Column::plain("ID", "/id"),
@@ -53,7 +55,7 @@ pub struct CollectionsArgs {
 /// The curated collection subcommands.
 #[derive(Debug, Subcommand)]
 enum CollectionsCommand {
-    /// List every collection with its id and document count.
+    /// List collections with their id, and document counts on request.
     List(ListArgs),
     /// Create a collection.
     Create(CreateArgs),
@@ -66,8 +68,8 @@ enum CollectionsCommand {
 /// Arguments for `otl collections list`.
 #[derive(Debug, Args)]
 #[command(after_long_help = "API contracts:
-  Results come from collections.list. Unless --no-counts is used, document
-  counts also use collections.documents once per collection.
+  Results come from collections.list. With --counts, document counts also
+  use collections.documents once per collection.
 
   Inspect them with:
     otl api describe collections.list --json
@@ -79,24 +81,31 @@ JSON shape:
   THE DOCUMENT COUNTS ARE NOT IN THE JSON. They are counted by this CLI
   from collections.documents, and the API cannot confirm them, so they
   appear only in the human table - a script never receives a number the
-  server did not say. --no-counts therefore changes nothing in --json mode
-  except that it is already the behaviour: the extra request per collection
-  is not made either way.
+  server did not say. --counts therefore changes nothing in --json mode:
+  the extra request per collection is never made there.
 
   To count in a script, walk the tree yourself:
-    otl fetch collection <ID> --json | jq '[.documents | .. | .id? // empty] | length'")]
+    otl fetch collection <ID> --json | jq '[.documents | .. | .id? // empty] | length'
+
+Paging:
+  25 rows by default. --offset N continues, --limit N changes the count,
+  --all fetches every row. When more rows exist, stderr names the next
+  --offset; the JSON shape does not change.")]
 pub struct ListArgs {
     /// Filter collections by name.
     #[arg(long)]
     pub query: Option<String>,
 
-    /// Stop after N collections (a warning says so on stderr).
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
-    pub limit: Option<u64>,
+    #[command(flatten)]
+    pub page: PageArgs,
 
-    /// Skip the document counts, and the one request per collection they
-    /// cost.
+    /// Add a DOCUMENTS column to the table, at one extra request per
+    /// collection.
     #[arg(long)]
+    pub counts: bool,
+
+    /// Accepted for older scripts; counts are already off by default.
+    #[arg(long, hide = true, conflicts_with = "counts")]
     pub no_counts: bool,
 }
 
@@ -209,27 +218,26 @@ fn list(cmd: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), C
         .as_ref()
         .map(|query| vec![("query".to_string(), query.clone())])
         .unwrap_or_default();
-    let collections = session.call_rows(LIST_OPERATION, &request, cmd.limit)?;
+    let collections = session.call_page(LIST_OPERATION, &request, &cmd.page)?;
+    let incomplete = collections.incomplete().copied();
     if mode == OutputMode::Json {
         // Raw server rows, with no synthetic count field.
-        let payload = Value::Array(collections.items.clone());
+        let payload = Value::Array(collections.items);
         let rendered = render::render_json(&payload)
             .map_err(|error| CliError::failure(anyhow!("failed to render response: {error}")))?;
         stdio::write_data_line(&rendered)?;
     } else {
-        let counts = if cmd.no_counts {
-            Counts::default()
-        } else {
-            document_counts(&session, &collections.items)
-        };
-        stdio::write_data_line(&table(&collections.items, &counts, cmd.no_counts))?;
+        let counts = cmd
+            .counts
+            .then(|| document_counts(&session, &collections.items));
+        stdio::write_data_line(&table(&collections.items, counts.as_ref()))?;
     }
     // When the page cap cut the listing, the rows are still printed but the
     // exit code must not claim every collection was listed.
-    match collections.incomplete() {
+    match incomplete {
         Some(truncation) => Err(session::incomplete_error(
             "the collection listing",
-            truncation,
+            &truncation,
         )),
         None => Ok(()),
     }
@@ -297,23 +305,28 @@ impl Counts {
     }
 }
 
-/// Build the human-readable table.
-fn table(collections: &[Value], counts: &Counts, no_counts: bool) -> String {
-    let mut rows = fields::rows(collections, COLUMNS);
-    for (row, collection) in rows.iter_mut().zip(collections.iter()) {
-        if let Some(cell) = row.get_mut(COUNT_COLUMN) {
-            *cell = count_label(collection, counts, no_counts);
+/// Build the human-readable table, with the count column when `counts` is
+/// given.
+fn table(collections: &[Value], counts: Option<&Counts>) -> String {
+    let columns = if counts.is_some() {
+        COLUMNS
+    } else {
+        &COLUMNS[..COUNT_COLUMN]
+    };
+    let mut rows = fields::rows(collections, columns);
+    if let Some(counts) = counts {
+        for (row, collection) in rows.iter_mut().zip(collections.iter()) {
+            if let Some(cell) = row.get_mut(COUNT_COLUMN) {
+                *cell = count_label(collection, counts);
+            }
         }
     }
-    render::render_columns(&fields::headers(COLUMNS), &rows)
+    render::render_columns(&fields::headers(columns), &rows)
 }
 
 /// The document-count cell for one collection: a number, `<n>+` when the
 /// walk stopped at the node cap, or `?` when the structure could not be read.
-fn count_label(collection: &Value, counts: &Counts, no_counts: bool) -> String {
-    if no_counts {
-        return String::new();
-    }
+fn count_label(collection: &Value, counts: &Counts) -> String {
     let Some(id) = fields::string_at(collection, "/id") else {
         return UNKNOWN_COUNT.to_string();
     };
@@ -353,8 +366,7 @@ fn document_counts(session: &Session, collections: &[Value]) -> Counts {
             "warning: could not determine the document count of {} \
              collection(s) ({failed} could not be read, {unrecognized} \
              answered with a structure this version does not recognize); \
-             their counts show as {UNKNOWN_COUNT} (--no-counts skips this \
-             lookup entirely)",
+             their counts show as {UNKNOWN_COUNT}",
             failed + unrecognized
         ));
     }
@@ -504,8 +516,7 @@ mod tests {
     fn missing_counts_render_as_unknown() {
         let collection = json!({ "id": "c1", "name": "Eng" });
         let counts = Counts::default();
-        assert_eq!(count_label(&collection, &counts, false), UNKNOWN_COUNT);
-        assert_eq!(count_label(&collection, &counts, true), "");
+        assert_eq!(count_label(&collection, &counts), UNKNOWN_COUNT);
     }
 
     #[test]
@@ -515,7 +526,7 @@ mod tests {
             counted: HashMap::from([("c1".to_string(), 7)]),
             capped: HashSet::new(),
         };
-        assert_eq!(count_label(&collection, &counts, false), "7");
+        assert_eq!(count_label(&collection, &counts), "7");
     }
 
     #[test]
@@ -526,7 +537,7 @@ mod tests {
             capped: HashSet::from(["c1".to_string()]),
         };
         assert_eq!(
-            count_label(&collection, &counts, false),
+            count_label(&collection, &counts),
             format!("{MAX_COUNTED_NODES}+"),
             "a capped walk must not be shown as an exact count"
         );
@@ -545,13 +556,28 @@ mod tests {
         };
         // Golden file, including alignment past a double-width CJK name.
         assert_eq!(
-            format!("{}\n", table(&collections, &counts, false)),
+            format!("{}\n", table(&collections, Some(&counts))),
             include_str!("../../tests/golden/collections_list_table.txt")
         );
     }
 
     #[test]
     fn an_empty_list_renders_a_placeholder_not_a_bare_header() {
-        assert_eq!(table(&[], &Counts::default(), false), "(no items)");
+        assert_eq!(table(&[], Some(&Counts::default())), "(no items)");
+        assert_eq!(table(&[], None), "(no items)");
+    }
+
+    #[test]
+    fn without_counts_the_table_has_no_documents_column() {
+        let collections = vec![
+            json!({ "id": "6f1c-eng", "name": "Engineering" }),
+            json!({ "id": "8a2d-hr", "name": "Human Resources" }),
+        ];
+        assert_eq!(
+            table(&collections, None),
+            "NAME             ID\n\
+             Engineering      6f1c-eng\n\
+             Human Resources  8a2d-hr"
+        );
     }
 }

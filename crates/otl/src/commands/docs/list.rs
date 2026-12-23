@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::config::Overrides;
 use crate::exit::CliError;
+use crate::paging::PageArgs;
 use crate::render::OutputMode;
 use crate::session::{self, Session};
 
@@ -34,7 +35,12 @@ JSON shape:
   A `jq` path written against one silently yields null against the other.
   `otl docs search QUERY --json` is the same command as the second form and
   always has the search shape, so prefer it when a query is involved and
-  keep this one for the query-less listing.")]
+  keep this one for the query-less listing.
+
+Paging:
+  25 rows by default. --offset N continues, --limit N changes the count,
+  --all fetches every row. When more rows exist, stderr names the next
+  --offset; the JSON shape does not change.")]
 pub struct ListArgs {
     /// Optional full-text query. Without it, recently updated documents are
     /// returned.
@@ -44,9 +50,8 @@ pub struct ListArgs {
     #[arg(long, value_name = "ID")]
     collection: Option<String>,
 
-    /// Stop after N documents.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
-    limit: Option<u64>,
+    #[command(flatten)]
+    page: PageArgs,
 }
 
 pub fn run(args: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
@@ -63,7 +68,7 @@ pub fn run(args: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(
         request.push(("direction".to_string(), "DESC".to_string()));
         LIST_OPERATION
     };
-    let rows = session.call_rows(operation, &request, args.limit)?;
+    let rows = session.call_page(operation, &request, &args.page)?;
     let incomplete = rows.incomplete().copied();
     output::emit_server(&Value::Array(rows.items), mode)?;
     match incomplete {

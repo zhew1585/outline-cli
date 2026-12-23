@@ -1,8 +1,8 @@
 //! `otl docs search <query>`.
 //!
 //! The table only appears on a TTY, so it is golden-tested next to the code.
-//! This covers the request, the `--json` payload, auto-pagination and the
-//! truncation warning.
+//! This covers the request, the `--json` payload, `--all` pagination and
+//! the paging notice.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -98,7 +98,7 @@ async fn the_query_and_collection_filter_reach_the_server() {
             "query": "deploy",
             "collectionId": COLLECTION,
             "offset": 0,
-            "limit": 100,
+            "limit": 26,
         })))
         .respond_with(one_page(vec![]))
         .expect(1)
@@ -123,7 +123,7 @@ async fn the_query_and_collection_filter_reach_the_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn results_beyond_one_page_are_fetched_automatically() {
+async fn all_fetches_results_beyond_one_page() {
     // A full first page makes the engine ask for a second.
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
@@ -153,7 +153,7 @@ async fn results_beyond_one_page_are_fetched_automatically() {
     let uri = server.uri();
     let output = blocking(move || {
         otl_at(&uri)
-            .args(["docs", "search", "deploy", "--json"])
+            .args(["docs", "search", "deploy", "--json", "--all"])
             .output()
             .unwrap()
     })
@@ -165,7 +165,7 @@ async fn results_beyond_one_page_are_fetched_automatically() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn limit_truncates_with_an_explicit_stderr_warning() {
+async fn limit_stops_with_a_notice_naming_the_next_page() {
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| hit(&format!("doc-{index}"), "Hit", "col-1"))
@@ -191,8 +191,11 @@ async fn limit_truncates_with_an_explicit_stderr_warning() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed.as_array().map(Vec::len), Some(3));
-    assert!(stderr.contains("truncated"), "no warning: {stderr}");
-    assert!(stderr.contains("--limit"), "no remedy: {stderr}");
+    assert_eq!(
+        stderr,
+        "notice: stopped after 3 rows and more exist; pass --offset 3 for \
+         the next page, or --all for every row\n"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -248,7 +251,7 @@ async fn a_search_stopped_by_the_page_cap_does_not_exit_0() {
     let uri = server.uri();
     let output = blocking(move || {
         otl_at(&uri)
-            .args(["docs", "search", "deploy", "--json"])
+            .args(["docs", "search", "deploy", "--json", "--all"])
             .output()
             .unwrap()
     })

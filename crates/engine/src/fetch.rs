@@ -6,9 +6,10 @@
 //! and there is one send site in the module.
 //!
 //! Errors are their own type ([`FetchError`]): a document host's 401 is not
-//! an invalid API key. A fetched body is untrusted: size-capped and UTF-8
-//! checked here, and an error response body is never echoed. Redirects are
-//! followed, so [`FetchedDocument::origin`] names the host that answered.
+//! an invalid API key. A fetched body is untrusted: size-capped here,
+//! UTF-8 checked when read as text, and an error response body is never
+//! echoed. Redirects are followed, so [`FetchedDocument::origin`] names the
+//! host that answered.
 
 use std::io::Read;
 use std::thread;
@@ -40,6 +41,25 @@ pub struct FetchedDocument {
     /// or empty when it could not be determined. Never a fallback to the
     /// requested origin, which may not have served the document.
     pub origin: String,
+}
+
+/// A body that is not text, such as an archive, and the origin that served
+/// it.
+#[derive(Debug, Clone)]
+pub struct FetchedBytes {
+    /// The body, untrusted: only its size has been checked.
+    pub bytes: Vec<u8>,
+    /// Origin that answered; see [`FetchedDocument::origin`].
+    pub origin: String,
+}
+
+/// One accepted answer, before anyone decided how to read its body.
+struct Answer {
+    bytes: Vec<u8>,
+    /// Origin of the URL the caller gave, which errors name.
+    asked: String,
+    /// Origin that served the body, or empty when unknown.
+    answered: String,
 }
 
 /// Why a document could not be fetched.
@@ -166,6 +186,32 @@ impl DocumentFetch {
     /// The returned body is untrusted: only its size and encoding have
     /// been checked.
     pub fn get_text(&self, url: &str) -> Result<FetchedDocument, FetchError> {
+        let answer = self.get(url)?;
+        let text = String::from_utf8(answer.bytes).map_err(|error| FetchError::Unusable {
+            origin: answer.asked,
+            reason: format!(
+                "it is not valid UTF-8 (first bad byte at offset {})",
+                error.utf8_error().valid_up_to()
+            ),
+        })?;
+        Ok(FetchedDocument {
+            text,
+            origin: answer.answered,
+        })
+    }
+
+    /// Fetch a body that is not text, under the same rules as
+    /// [`Self::get_text`].
+    pub fn get_bytes(&self, url: &str) -> Result<FetchedBytes, FetchError> {
+        let answer = self.get(url)?;
+        Ok(FetchedBytes {
+            bytes: answer.bytes,
+            origin: answer.answered,
+        })
+    }
+
+    /// GET one URL, waiting out 429s, and read the body up to the cap.
+    fn get(&self, url: &str) -> Result<Answer, FetchError> {
         let parsed = validate_document_url(url)?;
         let asked = parsed.origin().ascii_serialization();
         let mut attempt: u32 = 0;
@@ -185,10 +231,11 @@ impl DocumentFetch {
                     status: status.as_u16(),
                 });
             }
-            let text = self.read_text(response, &asked)?;
-            return Ok(FetchedDocument {
-                text,
-                origin: answered,
+            let bytes = self.read_body(response, &asked)?;
+            return Ok(Answer {
+                bytes,
+                asked,
+                answered,
             });
         }
     }
@@ -252,12 +299,12 @@ impl DocumentFetch {
         Ok(attempt + 1)
     }
 
-    /// Read the body, bounded, and decode it as UTF-8.
-    fn read_text(
+    /// Read the body, bounded.
+    fn read_body(
         &self,
         response: reqwest::blocking::Response,
         origin: &str,
-    ) -> Result<String, FetchError> {
+    ) -> Result<Vec<u8>, FetchError> {
         let unusable = |reason: String| FetchError::Unusable {
             origin: origin.to_string(),
             reason,
@@ -280,12 +327,7 @@ impl DocumentFetch {
                 self.max_bytes
             )));
         }
-        String::from_utf8(raw).map_err(|error| {
-            unusable(format!(
-                "it is not valid UTF-8 (first bad byte at offset {})",
-                error.utf8_error().valid_up_to()
-            ))
-        })
+        Ok(raw)
     }
 }
 

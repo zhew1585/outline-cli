@@ -6,6 +6,21 @@ This project is pre-1.0: breaking changes may land in a minor release until 1.0.
 `otl api <operation>` is explicitly excluded from that promise — its shape is the server's, not this CLI's.
 The curated commands, the exit-code table and the `--json` shapes are the contract.
 
+## 0.2.2 - 2026-12-23
+
+- **Breaking:** `docs list`, `docs search`, `collections list`, `users list` and `comments list` return 25 rows by default, in the table and in `--json`.
+  They used to fetch every page: 24 seconds for about 3,400 documents, now one request.
+  `--offset N` continues, `--limit N` changes the count, and `--all` fetches every row as before.
+  When more rows exist, a notice on stderr names the next `--offset`; the exit code stays 0.
+  Scripts that need every row must add `--all`.
+- **Breaking:** the `collections list` table no longer shows document counts, which cost one request per collection.
+  `--counts` brings them back.
+  `--no-counts` is still accepted.
+- `docs export` writes each file from the listing instead of requesting every document again.
+- `otl update` installs the latest release over the running program, and `otl update --check` only reports.
+  The download is checked against its published SHA-256, and a failure leaves the installed program as it was.
+  No other command looks for updates.
+
 ## 0.2.1 - 2026-12-23
 
 - `otl auth login` works when the browser runs on another machine.

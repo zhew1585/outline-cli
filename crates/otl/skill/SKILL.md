@@ -1,7 +1,7 @@
 ---
 name: outline-cli
 description: Work with an Outline knowledge base from the shell using the `otl` CLI - search, read, create, update and export documents and collections, call any Outline API operation by name, and discover each operation's request and response contract offline. Use when the user mentions Outline, a wiki/knowledge-base document, an Outline URL or document id, or when `otl` is installed and the task involves reading or writing docs. Also use when `otl` reports an authentication, configuration or exit-code failure and the user needs to be guided through authorization.
-version: 1.3.1
+version: 1.4.0
 metadata:
   produced_by: outline-cli (otl)
   install: otl skill install
@@ -185,13 +185,15 @@ Their flags and output are a semver contract. Every one names its underlying
 operation and its JSON shape in `--help`.
 
 ```sh
-otl collections list                              # id and name (see section 5 on counts)
+otl collections list                              # id and name, 25 rows (see "Paging" below)
 otl collections list --query "eng" --limit 20
-otl collections list --no-counts                  # skip one request per collection
+otl collections list --all                        # every collection
+otl collections list --counts                     # table only: adds document counts, one request each
 
 otl docs search "deploy runbook"                  # full-text search
 otl docs search "runbook" --collection <ID> --limit 20
-otl docs list                                      # recent documents
+otl docs list                                      # the 25 most recently updated documents
+otl docs list --offset 25                          # the next 25
 otl docs list "runbook" --collection <ID>          # same as `docs search`, different JSON
 
 otl docs view <ID>                                # markdown to a pager
@@ -228,7 +230,7 @@ otl collections create --name "Engineering" --icon "🛠️" --color '#3366FF'
 otl collections update <ID> --description "Team knowledge base"
 otl collections delete <ID> --archive
 
-otl comments list --document <ID> --status unresolved --offset 0
+otl comments list --document <ID> --status unresolved --all
 otl comments list --collection <ID>                 # one of --document/--collection required
 otl comments create --document <ID> --text "Looks good"
 otl comments create --document <ID> --text "typo" --anchor-text "recieve"
@@ -259,8 +261,24 @@ FILE` when rich comment formatting must be preserved. A rejected
 quote the body back - add `--show-server-message` when you need the server's
 explanation of what it did not like.
 
-`--limit N` is a truncation you asked for: it warns on stderr and exits **0**.
-The CLI's own pagination cap being reached is different - that exits **9**.
+**Paging.** `docs list`, `docs search`, `collections list`, `users list` and
+`comments list` return **25 rows by default**, with or without `--json`:
+
+- `--limit N` changes the count and `--offset N` continues; `--all` fetches
+  every row and cannot be combined with `--limit`.
+- When more rows exist, stderr says so and names the next `--offset`; the exit
+  code is **0** and stdout does not show it. Pass `--all` whenever the answer
+  depends on having every row: counting, "does X exist", resolving names.
+- `--all` on a large workspace is slow (one request per 100 rows). Prefer
+  `docs search`, `--collection` or `--query` to narrow the list first.
+- `comments list --status` filters after the page is fetched, so few or no rows
+  may come back while matches exist further on; use `--all` with it.
+
+A limit you asked for, the default page included, exits **0**. The CLI's own
+cap of 100 requests being reached is different - that exits **9**.
+
+`docs export` is not paged: it always covers the whole collection unless you
+pass `--limit`.
 
 ## 4. Changing part of a document
 
@@ -338,10 +356,10 @@ A path written for one silently yields `null` against the other. Use `otl docs
 search` whenever there is a query, and keep `otl docs list` for the
 query-less listing.
 
-**`otl collections list --json` carries no document count.** The counts in the
-human table are computed by the CLI from `collections.documents`, and the API
+**`otl collections list --json` carries no document count.** The counts that
+`--counts` adds to the human table are computed by the CLI from `collections.documents`, and the API
 cannot confirm them, so the JSON is the raw `collections.list` rows and nothing
-else. `--no-counts` therefore changes nothing in JSON mode. To count in a
+else. `--counts` therefore changes nothing in JSON mode. To count in a
 script, walk the tree:
 
 ```sh
@@ -514,8 +532,19 @@ otl spec sync --force    # rewrite the cache even when nothing changed
 otl spec reset           # go back to the table built into the binary
 ```
 
+To update `otl` itself:
+
+```sh
+otl update --check --json   # -> {installed, latest, update_available, updated, path}
+otl update                  # replace the running binary with the latest release
+```
+
+`otl update` replaces a program on the user's machine, so run it only when the
+user asked for it. A failed update exits non-zero and leaves the old binary in
+place. After an update, `otl doctor` says whether this document is behind.
+
 Nothing here happens on its own: `otl` performs no background fetch and no
-update check. `otl doctor`'s `online-spec` check is what reports drift, and it
+background update check. `otl doctor`'s `online-spec` check is what reports drift, and it
 only runs when you type it.
 
 ## 8. This skill

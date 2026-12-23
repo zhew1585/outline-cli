@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use engine::fetch::{DocumentFetch, FetchError, MAX_DOCUMENT_BYTES};
+use engine::fetch::{DocumentFetch, FetchError, FetchedBytes, MAX_DOCUMENT_BYTES};
 use engine::{RetryPolicy, Throttle, TransportKind};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -422,4 +422,71 @@ async fn fetch_errors_are_not_api_errors() {
         );
     }
     assert!(text.contains("document source"), "{text}");
+}
+
+/// Fetch raw bytes off the async test runtime, with fast policies.
+async fn fetch_bytes(url: String, max_bytes: u64) -> Result<FetchedBytes, FetchError> {
+    tokio::task::spawn_blocking(move || {
+        DocumentFetch::new(Duration::from_secs(5))?
+            .with_max_bytes(max_bytes)
+            .with_retry_policy(fast_policy())
+            .with_throttle(test_throttle())
+            .get_bytes(&url)
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_that_are_not_text_come_back_intact() {
+    let body = vec![0xfd, 0x37, 0x00, 0xff, 0x0a];
+    let server = serve(ResponseTemplate::new(200).set_body_bytes(body.clone())).await;
+    let fetched = fetch_bytes(format!("{}/spec.json", server.uri()), MAX_DOCUMENT_BYTES)
+        .await
+        .expect("fetch succeeds");
+    assert_eq!(fetched.bytes, body);
+    assert_eq!(fetched.origin, server.uri());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_byte_fetch_shares_the_cap_the_retry_and_the_status_errors() {
+    let big = serve(ResponseTemplate::new(200).set_body_bytes(vec![0xff; 2048])).await;
+    let error = fetch_bytes(format!("{}/spec.json", big.uri()), 1024)
+        .await
+        .expect_err("over the cap");
+    assert!(matches!(error, FetchError::Unusable { .. }), "{error:?}");
+
+    let limited = MockServer::start().await;
+    mount_429_then_ok(&limited, 2, None).await;
+    let fetched = fetch_bytes(format!("{}/spec.json", limited.uri()), 1024)
+        .await
+        .expect("retried past the 429s");
+    assert_eq!(fetched.bytes, b"{\"ok\":true}");
+
+    let missing = serve(ResponseTemplate::new(404)).await;
+    let error = fetch_bytes(format!("{}/spec.json", missing.uri()), 1024)
+        .await
+        .expect_err("not found");
+    assert!(
+        matches!(error, FetchError::Status { status: 404, .. }),
+        "{error:?}"
+    );
+}
+
+/// The user can act on the address they gave, not on where it redirected.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unusable_redirected_document_names_the_asked_origin() {
+    let answering = serve(ResponseTemplate::new(200).set_body_bytes(vec![0xff, 0xfe])).await;
+    let asked = serve(ResponseTemplate::new(302).insert_header(
+        "location",
+        format!("{}/spec.json", answering.uri()).as_str(),
+    ))
+    .await;
+    let error = fetch_text(format!("{}/spec.json", asked.uri()), MAX_DOCUMENT_BYTES)
+        .await
+        .expect_err("not UTF-8");
+    match error {
+        FetchError::Unusable { origin, .. } => assert_eq!(origin, asked.uri()),
+        other => panic!("unexpected error: {other:?}"),
+    }
 }

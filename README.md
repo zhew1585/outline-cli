@@ -35,8 +35,9 @@ Every release artifact carries a GitHub build attestation:
 gh attestation verify outline-cli-aarch64-apple-darwin.tar.xz --repo zhew1585/outline-cli
 ```
 
-`otl` never checks for updates and sends no telemetry — it makes exactly the network requests your command implies.
-To upgrade, re-run the installer.
+`otl` sends no telemetry and never checks for updates on its own; it only looks for a newer release when you run `otl update`, and makes only the network requests your command implies.
+To upgrade, run `otl update` or re-run the installer; releases up to 0.2.1 have no `otl update` and need the installer once more.
+`otl update` downloads the latest GitHub release, checks its SHA-256 before replacing the running program, needs `tar` with xz support like the installer, and leaves the installed program as it was on any failure.
 
 **From source** (Rust stable):
 
@@ -99,7 +100,9 @@ Every command's `--help` ends in an `API contract:` section naming the operation
 
 ```sh
 otl docs search deploy                        # full-text search
-otl docs list                                 # recently updated documents
+otl docs list                                 # 25 most recently updated documents
+otl docs list --offset 25                     # next 25 (--limit N changes the count)
+otl docs list --all                           # every row, page after page
 otl docs list deploy --collection <id>        # same workflow, scoped
 otl docs view <doc-id>                        # markdown; --raw to skip the pager, --web to open a browser
 otl docs view <doc-id> --outline              # heading tree, byte sizes, and the revision
@@ -118,7 +121,7 @@ otl docs delete <doc-id>                      # trash; --archive to archive inst
 otl docs export --collection <collection-id> --out ./backup
 otl docs update --file ./backup/Design.md     # write an exported file back
 
-otl collections list                          # name / id / document count, every page fetched
+otl collections list                          # name and id, 25 rows; --counts adds document counts (table only)
 otl collections create --name Engineering --icon 🛠️ --color '#3366FF'
 otl collections update <id> --description 'Team knowledge base'
 otl collections delete <id> --archive
@@ -140,6 +143,8 @@ otl doctor                                    # credentials, instance, spec drif
 otl doctor --offline                          # local state only; contacts nothing
 otl spec sync                                 # pull a newer spec when upstream adds an endpoint
 otl spec reset                                # go back to the spec built into this binary
+otl update                                    # replace otl with the latest release
+otl update --check                            # report whether a newer release exists
 otl completions zsh > ~/.zfunc/_otl           # bash, zsh, fish, powershell, elvish
 otl skill install                             # install the bundled agent skill
 ```
@@ -151,7 +156,7 @@ Six things worth knowing before you write a script:
 - **`docs create` and `docs update --json` return a receipt, not the document.** Identity fields only (`id`, `title`, `url`, `urlId`, `revision`, timestamps, …) — the body is not echoed back, so appending one line to a large page does not hand you the whole page. Read it back with `docs view <id> --json` when you need it.
 - **`--section` edits one section without you handling the rest.** The CLI reads the body, splices it, and derives a `findText` that occurs exactly once, so only the changed part is sent and no repeated heading can be patched by mistake. A section runs to the next heading of the same or a higher level, so it includes what is nested under it. Address it by title, by parent (`'Deploy > Rollback'`), or with the level pinned (`'## Deploy'`); an ambiguous address is refused with every match listed.
 - **Exported files name their document.** Each one opens with a YAML block carrying `outline_id`, `outline_url_id`, `title`, `revision` and `updated_at` — a file name is a sanitized derivative of a title, so without it an export is a copy you can read but never write back. `docs create --file` and `docs update --file` strip the block before sending; `docs update` also takes the id from it, making the ID argument optional. `docs export --no-front-matter` writes plain markdown instead.
-- **Pagination never truncates silently.** `--limit N` is a cap you asked for: it warns and exits 0. The CLI's own page cap stopping a fetch early is not, and exits **9**.
+- **Pagination never truncates silently.** `docs list`, `docs search`, `collections list`, `users list` and `comments list` return 25 rows by default, in both table and JSON output. `--limit N` changes the count, `--offset N` continues from a later row, and `--all` fetches every row (conflicting with `--limit`). Whenever more rows exist, a notice on stderr names the next `--offset` and the command exits 0; a script that needs every row must pass `--all`. (`docs export` still covers the whole collection unless `--limit` is given.) Stopping at the CLI's own cap of 100 requests is not something you asked for, and exits **9**.
 
 Any write can be pinned with `--if-revision <n>` — the number `docs view --outline` reports — and is refused, before anything is sent, if the document has moved on. That check is this CLI's own on every mode; the revision also travels as `lastRevision` for instances that enforce it server-side, but nothing depends on their doing so. Section edits and `--mode patch` pin themselves to the revision they read, so the only gap left is the one between *your* read and your write, which is what the flag closes. Writing back an exported file closes it too: the block's `revision` becomes the pin unless you pass `--if-revision` yourself. `--force` drops it.
 

@@ -23,6 +23,8 @@ pub const MAX_DEPTH: usize = 8;
 struct Entry<'a> {
     id: &'a str,
     title: &'a str,
+    /// The listing row the entry came from.
+    row: &'a Value,
     /// Position of the parent within the plan, once resolved.
     parent: Option<usize>,
 }
@@ -74,6 +76,11 @@ impl<'a> Plan<'a> {
             .get(node)
             .map(|entry| entry.title)
             .unwrap_or("")
+    }
+
+    /// The listing row of one node.
+    pub fn row(&self, node: usize) -> Option<&'a Value> {
+        self.entries.get(node).map(|entry| entry.row)
     }
 
     /// The children of one node, in write order.
@@ -182,6 +189,7 @@ fn collect<'a>(documents: &'a [Value]) -> Collected<'a> {
         entries.push(Entry {
             id,
             title: fields::string_at(document, "/title").unwrap_or_default(),
+            row: document,
             parent: None,
         });
         parents.push(fields::string_at(document, "/parentDocumentId"));
