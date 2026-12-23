@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::commands::output;
 use crate::config::Overrides;
 use crate::exit::CliError;
+use crate::paging::PageArgs;
 use crate::render::OutputMode;
 use crate::session::{self, Session};
 
@@ -41,7 +42,12 @@ JSON shape:
   A JSON array of users.list rows, verbatim: `.[0].id`, `.[0].name`,
   `.[0].email`, `.[0].role`. `--status` maps to the operation's `filter`
   parameter and is applied by the server, so --limit counts rows that
-  already passed it.")]
+  already passed it.
+
+Paging:
+  25 rows by default. --offset N continues, --limit N changes the count,
+  --all fetches every row. When more rows exist, stderr names the next
+  --offset; the JSON shape does not change.")]
 struct ListArgs {
     /// Search names or email addresses.
     #[arg(long)]
@@ -52,9 +58,8 @@ struct ListArgs {
     /// Filter by Outline role (admin, member, viewer, guest).
     #[arg(long)]
     role: Option<String>,
-    /// Stop after N users.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    limit: Option<u64>,
+    #[command(flatten)]
+    page: PageArgs,
 }
 
 pub fn run(args: &UsersArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
@@ -70,7 +75,7 @@ fn list(args: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), 
     if let Some(status) = args.status {
         request.push(("filter".to_string(), status_name(status).to_string()));
     }
-    let rows = Session::open(overrides)?.call_rows("users.list", &request, args.limit)?;
+    let rows = Session::open(overrides)?.call_page("users.list", &request, &args.page)?;
     let incomplete = rows.incomplete().copied();
     output::emit_server(&Value::Array(rows.items), mode)?;
     match incomplete {

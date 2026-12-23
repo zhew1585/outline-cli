@@ -49,7 +49,7 @@ async fn json_output_is_the_servers_own_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_page_of_collections_is_fetched() {
+async fn all_fetches_every_page_of_collections() {
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| collection(&format!("c{index}"), "Page one"))
@@ -78,7 +78,7 @@ async fn every_page_of_collections_is_fetched() {
     let uri = server.uri();
     let output = blocking(move || {
         otl_at(&uri)
-            .args(["collections", "list", "--json"])
+            .args(["collections", "list", "--json", "--all"])
             .output()
             .unwrap()
     })
@@ -90,7 +90,7 @@ async fn every_page_of_collections_is_fetched() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn limit_warns_on_stderr_when_it_cuts_the_list() {
+async fn limit_names_the_next_page_on_stderr_when_it_cuts_the_list() {
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| collection(&format!("c{index}"), "Name"))
@@ -115,9 +115,10 @@ async fn limit_warns_on_stderr_when_it_cuts_the_list() {
 
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed.as_array().map(Vec::len), Some(2));
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("truncated"),
-        "no truncation warning"
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "notice: stopped after 2 rows and more exist; pass --offset 2 for \
+         the next page, or --all for every row\n"
     );
 }
 
@@ -173,7 +174,7 @@ async fn a_listing_stopped_by_the_page_cap_does_not_exit_0() {
     let uri = server.uri();
     let output = blocking(move || {
         otl_at(&uri)
-            .args(["collections", "list", "--json"])
+            .args(["collections", "list", "--json", "--all"])
             .output()
             .unwrap()
     })
@@ -193,7 +194,7 @@ async fn a_listing_stopped_by_the_page_cap_does_not_exit_0() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_user_requested_limit_is_not_treated_as_a_failure() {
-    // `--limit` truncation was asked for, so it is exit 0 with a warning.
+    // `--limit` truncation was asked for, so it is exit 0 with a notice.
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| collection(&format!("c{index}"), "Name"))
@@ -217,7 +218,7 @@ async fn a_user_requested_limit_is_not_treated_as_a_failure() {
     .await;
 
     assert_eq!(output.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("truncated"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--offset 2"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -249,4 +250,65 @@ async fn an_unrecognized_document_structure_does_not_become_a_count_of_zero() {
     let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(parsed[0]["id"], json!("c1"));
     assert!(parsed[0].get("documents").is_none());
+}
+
+/// A server with one collection that counts every request it gets.
+async fn one_collection() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/collections.list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [collection("c1", "Engineering")],
+            "pagination": { "offset": 0, "limit": 26 },
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_add_no_request_in_json_mode() {
+    let server = one_collection().await;
+    let uri = server.uri();
+    let assert = blocking(move || {
+        otl_at(&uri)
+            .args(["collections", "list", "--json", "--counts"])
+            .assert()
+    })
+    .await;
+    assert.success();
+    let calls = server.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 1, "unexpected extra requests");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_old_no_counts_flag_is_still_accepted() {
+    let server = one_collection().await;
+    let uri = server.uri();
+    let assert = blocking(move || {
+        otl_at(&uri)
+            .args(["collections", "list", "--json", "--no-counts"])
+            .assert()
+    })
+    .await;
+    assert.success().stdout(predicate::str::contains("\"c1\""));
+}
+
+#[test]
+fn counts_and_no_counts_together_are_a_usage_error() {
+    common::otl()
+        .args(["collections", "list", "--counts", "--no-counts"])
+        .assert()
+        .failure()
+        .code(2);
+}
+
+#[test]
+fn the_help_offers_counts_and_hides_no_counts() {
+    common::otl()
+        .args(["collections", "list", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--counts"))
+        .stdout(predicate::str::contains("--no-counts").not());
 }

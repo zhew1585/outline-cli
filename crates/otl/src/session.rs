@@ -5,7 +5,9 @@
 //! [`engine::Client`]. List operations use the engine's auto-pagination with
 //! the descriptor from [`crate::paging`], and report truncation and
 //! unconfirmed page boundaries with [`warn_truncated`] and
-//! [`UNCONFIRMED_OFFSET_NOTICE`], the same wording `otl api` uses.
+//! [`UNCONFIRMED_OFFSET_NOTICE`], the same wording `otl api` uses. The
+//! list commands under the one-page rule go through [`Session::call_page`]
+//! instead, whose notice speaks in their `--offset`/`--all` flags.
 
 use anyhow::anyhow;
 use engine::{Client, ErrorDetail, Fetched, Truncation, TruncationCause, ValidationMode};
@@ -15,7 +17,7 @@ use crate::config::Overrides;
 use crate::errors::map_engine_error;
 use crate::exit::CliError;
 use crate::ops;
-use crate::paging;
+use crate::paging::{self, PageArgs};
 use crate::stdio;
 
 /// Notice for a list response that carried no pagination echo, so page
@@ -123,6 +125,36 @@ impl Session {
         args: &[(String, String)],
         limit: Option<u64>,
     ) -> Result<Rows, CliError> {
+        let fetched = self.fetch_paged(operation, args, limit)?;
+        Ok(report(fetched, warn_truncated))
+    }
+
+    /// Call one list operation under the one-page rule of `page`: from its
+    /// `--offset`, up to its cap, and report a stop in terms of those flags
+    /// (see [`page_notice`]).
+    pub fn call_page(
+        &self,
+        operation: &str,
+        args: &[(String, String)],
+        page: &PageArgs,
+    ) -> Result<Rows, CliError> {
+        let mut args = args.to_vec();
+        if page.offset > 0 {
+            args.push((paging::OFFSET_PARAM.to_string(), page.offset.to_string()));
+        }
+        let fetched = self.fetch_paged(operation, &args, page.cap())?;
+        Ok(report(fetched, |truncation| {
+            stdio::write_diagnostic_line(&page_notice(truncation, page.offset));
+        }))
+    }
+
+    /// Auto-paginate one list operation, up to `limit` rows.
+    fn fetch_paged(
+        &self,
+        operation: &str,
+        args: &[(String, String)],
+        limit: Option<u64>,
+    ) -> Result<Fetched, CliError> {
         let op = self.operation(operation)?;
         let spec = paging::spec_for(op).ok_or_else(|| {
             CliError::failure(anyhow!(
@@ -130,11 +162,9 @@ impl Session {
                  so it cannot be fetched as a list"
             ))
         })?;
-        let fetched = self
-            .client
+        self.client
             .execute_paged(op, args, ValidationMode::Strict, &spec, limit)
-            .map_err(map_engine_error)?;
-        Ok(report(fetched))
+            .map_err(map_engine_error)
     }
 
     /// Look up a compiled operation by name.
@@ -229,7 +259,9 @@ impl Rows {
 }
 
 /// Surface everything a paged fetch has to say, then hand back its rows.
-fn report(fetched: Fetched) -> Rows {
+///
+/// `warn` reports a truncation, in the vocabulary of the caller's flags.
+fn report(fetched: Fetched, warn: impl FnOnce(&Truncation)) -> Rows {
     let Fetched {
         mut value,
         truncation,
@@ -239,7 +271,7 @@ fn report(fetched: Fetched) -> Rows {
         stdio::write_diagnostic_line(UNCONFIRMED_OFFSET_NOTICE);
     }
     if let Some(truncation) = &truncation {
-        warn_truncated(truncation);
+        warn(truncation);
     }
     let items = match take_data(&mut value) {
         Value::Array(rows) => rows,
@@ -270,6 +302,11 @@ pub fn incomplete_error(what: &str, truncation: &Truncation) -> CliError {
 /// others say results *may* be truncated, because the data could have
 /// ended exactly at the boundary.
 pub fn warn_truncated(truncation: &Truncation) {
+    stdio::write_diagnostic_line(&truncation_line(truncation));
+}
+
+/// The line [`warn_truncated`] prints.
+fn truncation_line(truncation: &Truncation) -> String {
     let remedy = match truncation.cause {
         TruncationCause::MaxItems => "raise or drop --limit to fetch more",
         TruncationCause::PageLimit => {
@@ -289,10 +326,39 @@ pub fn warn_truncated(truncation: &Truncation) {
     } else {
         "results may be truncated"
     };
-    stdio::write_diagnostic_line(&format!(
+    format!(
         "warning: {certainty} after {} items; {remedy}",
         truncation.fetched
-    ));
+    )
+}
+
+/// The stderr line for a list command that stopped early, started at
+/// `offset`.
+///
+/// Names the `--offset` that continues: `offset` plus the rows the server
+/// returned, counted before any local filter. When that sum does not fit,
+/// the offset-space wording of [`warn_truncated`] is used instead.
+fn page_notice(truncation: &Truncation, offset: u64) -> String {
+    let fetched = truncation.fetched;
+    let Some(next) = offset.checked_add(fetched) else {
+        return truncation_line(&Truncation {
+            fetched,
+            cause: TruncationCause::OffsetSpaceExhausted,
+        });
+    };
+    match truncation.cause {
+        TruncationCause::MaxItems => format!(
+            "notice: stopped after {fetched} rows and more exist; pass \
+             --offset {next} for the next page, or --all for every row"
+        ),
+        TruncationCause::PageLimit => format!(
+            "warning: results may be truncated after {fetched} items; \
+             continue with --offset {next}, or narrow the query"
+        ),
+        TruncationCause::ManualPage | TruncationCause::OffsetSpaceExhausted => {
+            truncation_line(truncation)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +488,53 @@ mod tests {
         assert_eq!(error.code, crate::exit::ExitCode::Partial);
         assert!(error.to_string().contains("10000"), "{error}");
         assert!(error.to_string().contains("incomplete"), "{error}");
+    }
+
+    fn truncated(fetched: u64, cause: TruncationCause) -> Truncation {
+        Truncation { fetched, cause }
+    }
+
+    #[test]
+    fn a_reached_page_names_the_next_offset() {
+        assert_eq!(
+            page_notice(&truncated(25, TruncationCause::MaxItems), 0),
+            "notice: stopped after 25 rows and more exist; pass --offset 25 \
+             for the next page, or --all for every row"
+        );
+    }
+
+    #[test]
+    fn the_next_offset_continues_from_the_requested_one() {
+        let notice = page_notice(&truncated(25, TruncationCause::MaxItems), 50);
+        assert!(notice.contains("pass --offset 75 for"), "{notice}");
+    }
+
+    #[test]
+    fn the_page_cap_names_the_next_offset() {
+        assert_eq!(
+            page_notice(&truncated(10_000, TruncationCause::PageLimit), 0),
+            "warning: results may be truncated after 10000 items; continue \
+             with --offset 10000, or narrow the query"
+        );
+    }
+
+    #[test]
+    fn a_next_offset_past_the_offset_space_is_not_wrapped() {
+        let notice = page_notice(&truncated(25, TruncationCause::MaxItems), u64::MAX - 10);
+        assert_eq!(
+            notice,
+            "warning: results may be truncated after 25 items; the pagination \
+             offset space is exhausted; narrow the query"
+        );
+    }
+
+    #[test]
+    fn other_causes_keep_the_shared_wording() {
+        assert_eq!(
+            page_notice(&truncated(10, TruncationCause::OffsetSpaceExhausted), 0),
+            "warning: results may be truncated after 10 items; the pagination \
+             offset space is exhausted; narrow the query"
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ use serde_json::Value;
 use crate::config::Overrides;
 use crate::exit::CliError;
 use crate::fields::{self, Column, COMPUTED};
+use crate::paging::PageArgs;
 use crate::render::{self, OutputMode};
 use crate::session::{self, Session};
 use crate::stdio;
@@ -49,7 +50,7 @@ const COLLECTION_COLUMN: usize = 1;
   The document itself is nested: `.[0].document.id`, not `.[0].id`.
   `context` is the matching excerpt and `ranking` the server's score. The
   collection labels the table shows are NOT added to the JSON - resolve
-  `.[].document.collectionId` against `otl collections list --json`
+  `.[].document.collectionId` against `otl collections list --all --json`
   instead.
 
 API contracts:
@@ -58,7 +59,12 @@ API contracts:
 
   Inspect them with:
     otl api describe documents.search --json
-    otl api describe collections.list --json")]
+    otl api describe collections.list --json
+
+Paging:
+  25 rows by default. --offset N continues, --limit N changes the count,
+  --all fetches every row. When more rows exist, stderr names the next
+  --offset; the JSON shape does not change.")]
 pub struct SearchArgs {
     /// Full-text search query.
     pub query: String,
@@ -67,9 +73,8 @@ pub struct SearchArgs {
     #[arg(long, value_name = "ID")]
     pub collection: Option<String>,
 
-    /// Stop after N results (a warning says so on stderr).
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
-    pub limit: Option<u64>,
+    #[command(flatten)]
+    pub page: PageArgs,
 }
 
 /// Run `otl docs search`.
@@ -81,9 +86,10 @@ pub fn run(cmd: &SearchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
         // cannot be a `key=value` argument; this is the only scalar scope.
         args.push(("collectionId".to_string(), collection.clone()));
     }
-    let hits = session.call_rows(OPERATION, &args, cmd.limit)?;
+    let hits = session.call_page(OPERATION, &args, &cmd.page)?;
+    let incomplete = hits.incomplete().copied();
     match mode {
-        OutputMode::Json => print_json(&hits.items)?,
+        OutputMode::Json => print_json(hits.items)?,
         OutputMode::Table => {
             let names = collection_names(&session, &hits.items);
             stdio::write_data_line(&table(&hits.items, &names))?;
@@ -91,15 +97,15 @@ pub fn run(cmd: &SearchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
     }
     // The hits are already printed, but a truncation the caller did not ask
     // for must reach the exit code, not only stderr.
-    match hits.incomplete() {
-        Some(truncation) => Err(session::incomplete_error("the search result", truncation)),
+    match incomplete {
+        Some(truncation) => Err(session::incomplete_error("the search result", &truncation)),
         None => Ok(()),
     }
 }
 
 /// Print the raw result rows, exactly as the server sent them.
-fn print_json(hits: &[Value]) -> Result<(), CliError> {
-    let payload = Value::Array(hits.to_vec());
+fn print_json(hits: Vec<Value>) -> Result<(), CliError> {
+    let payload = Value::Array(hits);
     let rendered = render::render_json(&payload).map_err(|error| {
         CliError::failure(anyhow::anyhow!("failed to render response: {error}"))
     })?;

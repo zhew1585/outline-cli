@@ -11,6 +11,7 @@ use crate::commands::{api, input};
 use crate::config::Overrides;
 use crate::exit::CliError;
 use crate::fields;
+use crate::paging::PageArgs;
 use crate::render::OutputMode;
 use crate::session::{self, Session};
 use crate::stdio;
@@ -57,7 +58,12 @@ JSON shape:
   `.[0].data`, not markdown - there is no `.text` field to read.
 
   --status filters this array locally, so a row that was fetched and then
-  dropped is gone from it; a note on stderr says how many.")]
+  dropped is gone from it; a note on stderr says how many.
+
+Paging:
+  25 rows by default. --offset N continues, --limit N changes the count,
+  --all fetches every row. When more rows exist, stderr names the next
+  --offset; the JSON shape does not change.")]
 struct ListArgs {
     /// Document whose comments to list (UUID or urlId). One of --document
     /// or --collection is required.
@@ -74,16 +80,13 @@ struct ListArgs {
     ///
     /// Applied locally, on each comment's `resolvedAt`: the operation's own
     /// `statusFilter` is an array, which `key=value` arguments cannot
-    /// express. Combined with --limit that means the server counts rows
-    /// before this filter does, so fewer than --limit may come back.
+    /// express. The server counts the page, by default 25 rows, before this
+    /// filter runs, so few or no rows may come back while more exist; --all
+    /// checks every comment.
     #[arg(long, value_enum)]
     status: Option<Status>,
-    /// Skip this many comments, server-side.
-    #[arg(long, default_value_t = 0)]
-    offset: usize,
-    /// Stop after this many comments (a warning says so on stderr).
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    limit: Option<u64>,
+    #[command(flatten)]
+    page: PageArgs,
 }
 
 /// Arguments for `otl comments create`.
@@ -223,12 +226,7 @@ fn list(args: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), 
     push(&mut request, "documentId", args.document.as_ref());
     push(&mut request, "collectionId", args.collection.as_ref());
     push(&mut request, "parentCommentId", args.parent.as_ref());
-    if args.offset > 0 {
-        request.push(("offset".to_string(), args.offset.to_string()));
-    }
-    // `--limit` goes to the pagination layer so it bounds requests too, and
-    // the truncation warning comes from there.
-    let rows = session.call_rows("comments.list", &request, args.limit)?;
+    let rows = session.call_page("comments.list", &request, &args.page)?;
     let incomplete = rows.incomplete().copied();
     let fetched = rows.items.len();
     let mut dropped = Dropped::default();
@@ -370,7 +368,7 @@ fn matches_parent(comment: &Value, parent: Option<&str>) -> bool {
 
 /// How many rows each local filter removed, and how to say so.
 ///
-/// `--limit` counts server rows, so the note explains why stdout shows
+/// The page counts server rows, so the note explains why stdout shows
 /// fewer. The counts are kept apart so the note names the responsible filter.
 #[derive(Default)]
 struct Dropped {
