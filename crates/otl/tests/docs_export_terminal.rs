@@ -151,10 +151,16 @@ async fn a_hostile_leftover_filename_cannot_rewrite_the_terminal() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hostile_leftover_name_that_is_ours_is_also_scrubbed() {
+async fn our_own_leftover_in_a_hostile_directory_is_reported_scrubbed() {
+    // A name of our exact shape cannot carry control bytes, but the
+    // leftover message also prints the directory, unquoted.
+    use std::os::unix::ffi::OsStrExt;
+
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("export");
+    let out = dir.path().join(std::ffi::OsStr::from_bytes(
+        b"out\x1b]52;c;cGF5bG9hZA==\x07dir",
+    ));
     std::fs::create_dir_all(&out).unwrap();
     // Exactly our shape, so `is_our_leftover` accepts it.
     std::fs::write(out.join(".otl-export-0123456789abcdef.md"), "leftover").unwrap();
@@ -176,6 +182,14 @@ async fn a_hostile_leftover_name_that_is_ours_is_also_scrubbed() {
         !stderr.contains("--overwrite to export over them"),
         "--overwrite does not replace leftovers, so it must not be offered \
          as if it did: {stderr}"
+    );
+    assert!(
+        !output.stderr.contains(&0x1b),
+        "ESC reached stderr: {stderr:?}"
+    );
+    assert!(
+        !output.stderr.contains(&0x07),
+        "BEL reached stderr: {stderr:?}"
     );
 }
 

@@ -406,12 +406,13 @@ mod tests {
         );
         assert!(!no_url.summary.contains("--offline"), "{}", no_url.summary);
 
-        let carried = connectivity(
-            false,
-            &no_instance(),
-            Chosen::Unchecked("not checked: the credential store is not usable"),
-        );
+        // With a usable instance the reason comes from the credential side.
+        let reason = "not checked: the credential store is not usable";
+        let Err(carried) = approved(Chosen::Unchecked(reason)) else {
+            panic!("an unchecked credential was approved");
+        };
         assert_eq!(carried.status, Status::Skipped);
+        assert_eq!(carried.summary, reason);
     }
 
     #[test]
