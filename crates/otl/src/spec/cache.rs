@@ -7,42 +7,18 @@
 //! magic (8 bytes) | format version (4 bytes, LE) | body checksum (32) | bincode(Body)
 //! ```
 //!
-//! The prefix is deliberately outside bincode so that "this is not our
-//! file", "this is an older layout" and "this is damaged" can be told
-//! apart without decoding anything.
+//! The prefix sits outside bincode so "not our file", "older layout" and
+//! "damaged" can be told apart without decoding anything.
 //!
-//! # The cache is never trusted
+//! The cache is never trusted. Every load checks, in order: the path is a
+//! regular file within the size limit ([`read_capped`]); the open handle is
+//! the same file; magic, layout version and checksum; a framed, bounded
+//! decode ([`super::bounded`]); IR schema and CLI versions; the provenance
+//! record and every operation ([`super::validate_ops`]). Any failure
+//! discards the cache and the caller falls back to the built-in table.
 //!
-//! A cache file is a separate trust boundary from the spec it came from:
-//! it can be truncated by a full disk, bit-flipped, left behind by another
-//! CLI version, replaced by a pipe or a symlink, or written by something
-//! else entirely. So every load checks, in order:
-//!
-//! 1. the path is a regular file (not a symlink, pipe, socket or device)
-//!    and its size is within the limit - checked WITHOUT following links,
-//!    before anything is opened ([`read_capped`]);
-//! 2. the open runs under a watchdog (a path that became a pipe in the
-//!    meantime cannot block the process forever), the open handle is the
-//!    SAME file by device and inode, and the read itself is bounded - so a
-//!    file that grows, or is swapped for another regular file, gains
-//!    nothing;
-//! 3. magic, layout version, body checksum, and a decode that consumes
-//!    exactly the body;
-//! 4. the decode is bounded by framing: element count, per-record size and
-//!    decoded footprint, not just bytes consumed ([`super::bounded`]);
-//! 5. IR schema version and CLI version;
-//! 6. the provenance record, and the safety of every operation
-//!    ([`super::validate_ops`]).
-//!
-//! Any failure discards the cache and the caller falls back to the
-//! built-in table - there is no repair path and no migration, by design.
-//!
-//! # Writes are atomic
-//!
-//! A new cache goes to a temporary file in the SAME directory (so the
-//! rename cannot cross a filesystem boundary and stop being atomic), is
-//! flushed and fsynced, and only then renamed over the old one. A reader
-//! therefore only ever sees a complete file.
+//! Writes go to a temporary file in the same directory, are fsynced, and
+//! are then renamed over the old one.
 
 use std::fmt;
 use std::fs;
@@ -57,11 +33,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Environment variable that overrides the cache directory.
-///
-/// Needed for tests (a test must never write the developer's real cache)
-/// and useful for sandboxes; `directories` resolves the location
-/// otherwise, which on macOS ignores `XDG_CACHE_HOME` by design.
+/// Environment variable that overrides the cache directory, for tests and
+/// sandboxes. Otherwise `directories` resolves it (on macOS that ignores
+/// `XDG_CACHE_HOME`).
 pub const CACHE_DIR_ENV: &str = "OTL_CACHE_DIR";
 
 /// Application name used to derive the per-platform cache directory:
@@ -72,15 +46,12 @@ const APPLICATION: &str = "outline-cli";
 
 /// File name of the cache inside the cache directory.
 const CACHE_FILE_NAME: &str = "ir-cache.bin";
-/// Prefix of the same-directory temporary file used for atomic writes.
-///
-/// The rest of the name is random and the file is created exclusively; see
-/// [`store_at`] for why a predictable name would be a vulnerability.
+/// Prefix of the same-directory temporary file used for atomic writes. The
+/// rest of the name is random (see [`store_at`]).
 const TEMP_FILE_PREFIX: &str = "ir-cache.bin.tmp.";
 
 /// How long opening the cache may take before the path is treated as
-/// something other than a plain file. Generous: it only has to outlast a
-/// slow disk.
+/// something other than a plain file.
 const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Why a cache path that is not a plain file is refused.
@@ -95,30 +66,18 @@ const MAX_SOURCE_BYTES: usize = 256;
 
 /// Magic marker: identifies the file and its purpose.
 const MAGIC: [u8; 8] = *b"OTL-IRC\x00";
-/// Layout version of the file itself (prefix + body encoding).
-///
-/// Bumped when the container changes; the IR schema has its own version
-/// inside the body. Either mismatch discards the whole file.
+/// Layout version of the file itself (prefix + body encoding). The IR
+/// schema has its own version inside the body.
 const FORMAT_VERSION: u32 = 2;
 /// Size of the raw prefix: magic + format version + checksum.
 const PREFIX_LEN: usize = 8 + 4 + 32;
 
-/// Maximum accepted cache FILE size, header included.
-///
-/// The file is read into memory and decoded, so the read, the decoder, and
-/// the decoded table are all bounded. The number is deliberately small:
-/// the vendored spec's 113 operations compile to about 16 KiB, so this is
-/// roughly 7000 operations of headroom, and it is also the multiplier on
-/// every decode-amplification bound (see [`super::bounded`]).
+/// Maximum accepted cache file size, header included. The vendored spec
+/// compiles to about 16 KiB.
 pub const MAX_CACHE_FILE_BYTES: usize = 1024 * 1024;
 
-/// Maximum size of the encoded body, i.e. the file limit minus the header.
-///
-/// This is the number every check uses, and it is derived rather than
-/// written twice on purpose: when the two were independent, a table could
-/// encode to something that fit the *body* limit, get written, and then be
-/// rejected on load for exceeding the *file* limit - a cache that reported
-/// success and never worked.
+/// Maximum size of the encoded body: the file limit minus the header.
+/// Derived so that a table that fits when written also fits when loaded.
 pub const MAX_CACHE_BODY_BYTES: usize = MAX_CACHE_FILE_BYTES - PREFIX_LEN;
 
 /// Ceilings that bound a decoded table, defined with the framing that
@@ -137,8 +96,8 @@ pub struct CacheMeta {
     /// cache key.
     pub spec_hash: String,
     /// Where the document came from: an origin (`https://host`) or a
-    /// placeholder for a local file. Never a full URL or a filesystem
-    /// path - both can carry secrets.
+    /// placeholder for a local file. Never a full URL or a path, which can
+    /// carry secrets.
     pub source: String,
     /// Wall-clock time of the sync, in seconds since the Unix epoch.
     pub synced_at_unix: u64,
@@ -169,11 +128,8 @@ pub struct CachedIr {
     pub ops: Vec<OpSpec>,
 }
 
-/// Why a cache could not be located, read, or written.
-///
-/// Every load failure is recoverable by design: the caller discards the
-/// cache and uses the built-in table. [`CacheError::is_stale`] separates
-/// "written by another version" (expected after an upgrade) from damage.
+/// Why a cache could not be located, read, or written. On a load failure
+/// the caller discards the cache and uses the built-in table.
 #[derive(Debug, Error)]
 pub enum CacheError {
     /// No cache directory could be determined for this platform/user.
@@ -182,8 +138,8 @@ pub enum CacheError {
              set {CACHE_DIR_ENV} to choose one"
     )]
     NoCacheDir,
-    /// A filesystem operation failed. Carries the io error kind only: the
-    /// message of an io error can embed the path, which may be private.
+    /// A filesystem operation failed. Carries the io error kind only, since
+    /// an io error message can embed a private path.
     #[error("cannot {action} the spec cache at {path}: {kind}")]
     Io {
         /// What was being attempted (`read`, `write`, ...).
@@ -212,9 +168,7 @@ pub enum CacheError {
         reason: String,
     },
     /// The whole table encodes to more than the cache format allows.
-    ///
-    /// Raised BEFORE writing anything: a file that could not be loaded
-    /// back must never be reported as a successful sync.
+    /// Raised before writing anything.
     #[error("the compiled spec encodes to {encoded} bytes, over the {limit} byte cache limit")]
     TooLarge {
         /// Size the table encoded to.
@@ -225,9 +179,6 @@ pub enum CacheError {
     /// The table breaks one of the cache format's structural limits:
     /// too many operations, one operation too large, or too much memory
     /// once decoded.
-    ///
-    /// A separate variant per cause, because "trim the document" and
-    /// "trim one operation's parameters" are different instructions.
     #[error("the compiled spec does not fit the cache format: {}", .0.reason())]
     Unsupportable(#[from] super::bounded::TableError),
 }
@@ -263,8 +214,6 @@ pub fn dir() -> Result<PathBuf, CacheError> {
             return Ok(PathBuf::from(value));
         }
     }
-    // `directories` owns every platform difference here; never hand-build
-    // a path from `$HOME` (Windows has no such convention).
     ProjectDirs::from("", "", APPLICATION)
         .map(|dirs| dirs.cache_dir().to_path_buf())
         .ok_or(CacheError::NoCacheDir)
@@ -277,9 +226,8 @@ pub fn path() -> Result<PathBuf, CacheError> {
 
 /// Load the cache, if one exists and is usable.
 ///
-/// `Ok(None)` means there is simply no cache (the normal case: the
-/// built-in table applies). An `Err` means a file exists but must be
-/// discarded; it is never fatal to the caller.
+/// `Ok(None)` means there is no cache and the built-in table applies. An
+/// `Err` means a file exists but must be discarded; it is never fatal.
 pub fn load() -> Result<Option<CachedIr>, CacheError> {
     load_at(&path()?)
 }
@@ -291,11 +239,8 @@ pub fn load_at(file: &Path) -> Result<Option<CachedIr>, CacheError> {
         None => return Ok(None),
     };
     let body = checked_body(file, &raw)?;
-    // Provenance first, then the versions, and only then the operations.
-    // A table written for another `IR_SCHEMA_VERSION` must be reported as
-    // OUTDATED - which it is, and which `otl spec sync` fixes - rather than
-    // as damage, and the way to guarantee that is never to interpret its
-    // operation records at all.
+    // Versions are checked before any operation record is interpreted, so
+    // a table for another `IR_SCHEMA_VERSION` is reported stale, not damaged.
     let (meta, cursor) = super::bounded::decode_meta(body).map_err(CacheError::Unsupportable)?;
     check_versions(file, &meta)?;
     let damaged = |reason: String| CacheError::Damaged {
@@ -303,22 +248,13 @@ pub fn load_at(file: &Path) -> Result<Option<CachedIr>, CacheError> {
         reason,
     };
     check_meta(&meta).map_err(damaged)?;
-    // The framed decode is where every allocation bound lives, including
-    // the rule that the body is exactly one table and nothing else: bytes
-    // left over mean this file did not come from this code path, however
-    // well its checksum matches.
     let ops = super::bounded::decode_ops(body, cursor).map_err(CacheError::Unsupportable)?;
     super::validate_ops(&ops).map_err(damaged)?;
     Ok(Some(CachedIr { meta, ops }))
 }
 
-/// Check the provenance record itself.
-///
-/// It is displayed (`spec sync` prints the source, `doctor` will print the
-/// rest), so the same reasoning as for operation text applies: a hostile
-/// writer must not be able to put terminal escapes there. The hash is
-/// compared against a freshly computed one, so anything that is not a
-/// plain hex digest is meaningless as well.
+/// Check the provenance record: the hash is a hex digest and the source,
+/// which is printed, has no control characters.
 fn check_meta(meta: &CacheMeta) -> Result<(), String> {
     if meta.spec_hash.len() != SPEC_HASH_HEX_LEN
         || !meta.spec_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -333,22 +269,10 @@ fn check_meta(meta: &CacheMeta) -> Result<(), String> {
 
 /// Read the cache file, or report that there is none.
 ///
-/// The cache is a file THIS code wrote, by creating a regular file and
-/// renaming it into place, so anything else found at that path is not a
-/// cache and is refused before it can do harm:
-///
-/// - a SYMLINK is rejected outright (`symlink_metadata` does not follow
-///   it). A link pointing at `/dev/zero` would otherwise report length 0
-///   and then read forever; one pointing anywhere else is simply not our
-///   file.
-/// - a FIFO, socket, device or directory is rejected as well: opening a
-///   FIFO blocks until a writer appears, and no read cap can interrupt an
-///   open.
-/// - the read itself is bounded by `take`, so a plain file that GROWS
-///   between the size check and the read cannot get past the limit either.
-///
-/// Every rejection is a discardable [`CacheError`]: the caller falls back
-/// to the built-in table rather than failing the command.
+/// Anything but a regular file at the path is refused: a symlink (to
+/// `/dev/zero`, say) or a FIFO could read or block forever. The read is
+/// bounded by `take`, so a file that grows after the size check gains
+/// nothing.
 fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, CacheError> {
     let damaged = |reason: String| CacheError::Damaged {
         path: file.to_path_buf(),
@@ -358,25 +282,18 @@ fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, CacheError> {
     let Some(expected) = stat_regular(file)? else {
         return Ok(None);
     };
-    // Opening under a watchdog: the type check above cannot cover the
-    // instant between itself and the open, and a path that became a FIFO in
-    // that instant would block here forever - never reaching the fallback
-    // this whole function exists to reach.
+    // The path may have become a FIFO since the type check.
     let handle = super::openfile::open_with_timeout(file, OPEN_TIMEOUT)
         .map_err(|error| damaged(error.describe()))?;
-    // Re-check through the OPEN handle, by IDENTITY and not just by type: a
-    // path swapped between the two calls may well point at another regular
-    // file.
+    // Re-check through the open handle, by identity and not just by type.
     let opened = handle
         .metadata()
         .map_err(|error| io_error("read", file, error))?;
     if !opened.is_file() || !super::openfile::is_same_file(&expected, &opened) {
         return Err(not_regular());
     }
-    // Reserved from the size just stat'd, capped at the limit: without it
-    // `read_to_end` grows by doubling and peaks at roughly three times the
-    // file. One byte over, so hitting the limit is detectable rather than
-    // silently truncating.
+    // Reserved from the stat'd size so `read_to_end` does not double. One
+    // byte over, so hitting the limit is detectable.
     let reserve = expected.len().min(MAX_CACHE_FILE_BYTES as u64) as usize + 1;
     let mut raw = Vec::with_capacity(reserve);
     let read = handle
@@ -392,12 +309,8 @@ fn read_capped(file: &Path) -> Result<Option<Vec<u8>>, CacheError> {
 }
 
 /// Stat the cache path without following symlinks, returning `None` when
-/// there is simply no cache.
-///
-/// Rejects anything that is not a plain file of plausible size BEFORE it is
-/// opened, which is the only place that check can do any good: opening a
-/// FIFO blocks until a writer appears, and following a symlink to a device
-/// hides both its type and its endless length.
+/// there is no cache. Rejects anything that is not a plain file of plausible
+/// size before it is opened.
 fn stat_regular(file: &Path) -> Result<Option<fs::Metadata>, CacheError> {
     let metadata = match fs::symlink_metadata(file) {
         Ok(metadata) => metadata,
@@ -419,13 +332,8 @@ fn stat_regular(file: &Path) -> Result<Option<fs::Metadata>, CacheError> {
     Ok(Some(metadata))
 }
 
-/// Check the raw prefix and return the framed body.
-///
-/// Stops at the header on purpose: the caller decodes the provenance record,
-/// checks the versions, and only then asks for the operations - see
-/// [`super::bounded::decode_meta`] for why that order is load-bearing.
-/// (It used to say `decode_table`, which is the function that was split into
-/// `decode_meta`/`decode_ops` to make the order possible in the first place.)
+/// Check the raw prefix and return the framed body. The caller decodes the
+/// rest in the order [`super::bounded::decode_meta`] describes.
 fn checked_body<'a>(file: &Path, raw: &'a [u8]) -> Result<&'a [u8], CacheError> {
     let damaged = |reason: String| CacheError::Damaged {
         path: file.to_path_buf(),
@@ -455,13 +363,8 @@ fn checked_body<'a>(file: &Path, raw: &'a [u8]) -> Result<&'a [u8], CacheError> 
     Ok(body)
 }
 
-/// Reject a cache this build cannot interpret.
-///
-/// Both halves of the cache key beyond the spec hash are checked here:
-/// the IR schema version (the shape of the table) and the CLI version
-/// (the code that interprets it). A mismatch discards the file whole -
-/// migrating a cache is never worth the risk of interpreting an old table
-/// with new rules.
+/// Reject a cache written for another IR schema version or CLI version.
+/// There is no migration.
 fn check_versions(file: &Path, meta: &CacheMeta) -> Result<(), CacheError> {
     let stale = |reason: String| CacheError::Stale {
         path: file.to_path_buf(),
@@ -483,8 +386,7 @@ fn check_versions(file: &Path, meta: &CacheMeta) -> Result<(), CacheError> {
     Ok(())
 }
 
-/// A version string from the file, printed defensively: the value is
-/// attacker-controllable, so it is length-capped and stripped of anything
+/// A version string from the file, length-capped and stripped of anything
 /// that is not a plain version character.
 struct DisplayVersion<'a>(&'a str);
 
@@ -514,25 +416,12 @@ pub fn store(ops: &[OpSpec], meta: &CacheMeta) -> Result<PathBuf, CacheError> {
 
 /// [`store`] against an explicit file, for tests.
 ///
-/// The temporary file is created in the target directory with a RANDOM
-/// name and `O_EXCL` semantics (via `tempfile`), which is what makes the
-/// write safe rather than merely atomic:
-///
-/// - a predictable name (a PID, say) can be pre-created by anyone who can
-///   write the cache directory. As a symlink it would redirect this write
-///   onto any file the user can write; as an existing mode-0666 file it
-///   would keep its permissions, because an open that does not CREATE the
-///   file cannot set its mode. Exclusive creation fails instead.
-/// - `tempfile` also creates it 0600 on Unix, and its `persist` uses
-///   `MOVEFILE_REPLACE_EXISTING` on Windows, where `fs::rename` refuses to
-///   replace an existing target - so a second sync works there.
-/// - if anything fails, the `NamedTempFile` guard removes the file on
-///   drop; nothing is left behind and the previous cache is untouched.
+/// The temporary file gets a random name and exclusive creation via
+/// `tempfile`, since a predictable name could be pre-created as a symlink
+/// or a world-writable file. It is 0600 on Unix, `persist` replaces an
+/// existing target on Windows too, and on failure it is removed on drop.
 pub fn store_at(file: &Path, ops: &[OpSpec], meta: &CacheMeta) -> Result<(), CacheError> {
-    // Whatever this function writes, [`load_at`] must accept: a cache that
-    // reports success and is then rejected on every command is worse than
-    // a failed sync. So the load-side rules are applied here too, on the
-    // table and on the size of its encoding.
+    // Apply the load-side rules, so whatever is written loads back.
     super::validate_ops(ops).map_err(|reason| CacheError::Damaged {
         path: file.to_path_buf(),
         reason,
@@ -541,15 +430,11 @@ pub fn store_at(file: &Path, ops: &[OpSpec], meta: &CacheMeta) -> Result<(), Cac
         path: file.to_path_buf(),
         reason,
     })?;
-    // Including the version rules: a table stamped for another build would
-    // be written happily and then rejected as stale on the very next
-    // command, which is the same broken promise as an oversized one.
     check_versions(file, meta)?;
     let encoded = encode(ops, meta)?;
     let dir = file.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|error| io_error("create", dir, error))?;
-    // Same directory as the target: a rename across filesystems is not
-    // atomic (and usually fails outright).
+    // Same directory as the target, so the rename stays atomic.
     let mut temp = tempfile::Builder::new()
         .prefix(TEMP_FILE_PREFIX)
         .tempfile_in(dir)
@@ -562,12 +447,6 @@ pub fn store_at(file: &Path, ops: &[OpSpec], meta: &CacheMeta) -> Result<(), Cac
 }
 
 /// Frame the body, refusing a table that would not load back.
-///
-/// Every limit the loader enforces is enforced here first - operation
-/// count, per-operation record size, decoded footprint, and the encoded
-/// size of the whole body. A cache that reports success and is then
-/// discarded on the next command is the same broken promise as a failed
-/// sync, only quieter.
 fn encode(ops: &[OpSpec], meta: &CacheMeta) -> Result<Vec<u8>, CacheError> {
     let encoded = super::bounded::encode_table(meta, ops).map_err(CacheError::Unsupportable)?;
     if encoded.len() > MAX_CACHE_BODY_BYTES {
@@ -580,9 +459,6 @@ fn encode(ops: &[OpSpec], meta: &CacheMeta) -> Result<Vec<u8>, CacheError> {
 }
 
 /// One filesystem failure, reduced to (action, path, error kind).
-///
-/// The io error itself is not retained: its message can embed the path a
-/// second time and, on some platforms, other filesystem detail.
 fn io_error(action: &'static str, path: &Path, error: std::io::Error) -> CacheError {
     CacheError::Io {
         action,
@@ -591,11 +467,8 @@ fn io_error(action: &'static str, path: &Path, error: std::io::Error) -> CacheEr
     }
 }
 
-/// Write prefix + body to the open temporary file, flush and fsync it.
-///
-/// fsync before the rename is what makes the cache crash-safe: a rename
-/// that reaches the disk before the data would otherwise leave a
-/// zero-length "valid" file behind.
+/// Write prefix + body to the open temporary file, flush and fsync it, so a
+/// crash cannot leave a renamed but empty file.
 fn write_all(handle: &mut std::fs::File, encoded: &[u8]) -> std::io::Result<()> {
     handle.write_all(&MAGIC)?;
     handle.write_all(&FORMAT_VERSION.to_le_bytes())?;
@@ -629,8 +502,6 @@ pub fn spec_hash(document: &str) -> String {
     let digest = Sha256::digest(document.as_bytes());
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        // Deliberately manual: pulling in a hex crate for one line is not
-        // worth a dependency.
         hex.push_str(&format!("{byte:02x}"));
     }
     hex

@@ -1,14 +1,5 @@
-//! What a compiled operation may contain.
-//!
-//! Every rule here exists because the value it checks ends up somewhere
-//! it can do harm - a request path joined onto a base URL, a name written
-//! into a shell completion script, a summary or a column header printed
-//! to a terminal.
-//!
-//! The path rules are the load-bearing ones. A request URL is
-//! `base_url + path` concatenated as text, so a path that starts a new
-//! authority (`//host`, `@host`), names a scheme, or walks up with `..`
-//! would send the caller's bearer token to whoever owns that host.
+//! What a compiled operation may contain: values that end up in a request
+//! URL, a completion script or a terminal.
 
 use crate::text::{
     is_display_safe, MAX_CONTENT_TYPE_BYTES, MAX_ENUM_VALUES, MAX_ENUM_VALUE_BYTES,
@@ -26,10 +17,8 @@ const TOO_MANY_RESPONSE_FIELDS: &str = "it declares more response fields than th
 
 /// Reject an operation carrying text a terminal would execute.
 ///
-/// The summary is not checked here: [`extract_summary`] sanitizes it
-/// instead, because display-only text can be rewritten without changing
-/// what any command does. Everything checked below is compared against
-/// user input or sent on the wire, where rewriting WOULD change behaviour.
+/// The summary is sanitized elsewhere instead. Everything checked here is
+/// compared against user input or sent on the wire, so it cannot be rewritten.
 pub(crate) fn check_text(op: &CompiledOp) -> Result<(), CompileError> {
     let unsafe_text = |field, reason| CompileError::UnsafeText {
         operation: op.name.clone(),
@@ -57,9 +46,7 @@ pub(crate) fn check_text(op: &CompiledOp) -> Result<(), CompileError> {
             return Err(unsafe_text("parameter enum value", UNSAFE_TEXT_REASON));
         }
     }
-    // Response field names and formats are printed too (as table column
-    // headers), so they are held to the same rule as everything else
-    // that reaches a terminal.
+    // Response field names and formats are printed as table column headers.
     if op.response_fields.len() > MAX_RESPONSE_FIELDS {
         return Err(unsafe_text("response field list", TOO_MANY_RESPONSE_FIELDS));
     }
@@ -93,11 +80,8 @@ fn check_field_nesting(op: &CompiledOp) -> Result<(), CompileError> {
             return Err(invalid());
         }
         containers.truncate(depth);
-        // A parent must be a container. It may ALSO have omitted
-        // properties while listing others - `allOf: [$ref Self, {props}]`
-        // is exactly that shape, and a rule forbidding a child under an
-        // omitted parent rejected a document the compiler itself produces.
-        // `children_omitted` says SOME properties are missing, never all.
+        // A parent must be a container. It may also have `children_omitted`
+        // (`allOf: [$ref Self, {props}]`), which means some, not all.
         if depth > 0
             && !matches!(
                 containers.get(depth - 1),
@@ -136,9 +120,8 @@ pub(crate) fn check_identifiers(
     if let Err(reason) = check_path(&op.path) {
         return Err(unsafe_id("path", reason));
     }
-    // The binding between the two, established here rather than assumed
-    // by the consumer: a document path without a leading slash would be
-    // swallowed by the prefix and dispatch somewhere nobody asked for.
+    // A document path without a leading slash would be swallowed by the
+    // prefix and dispatch to an endpoint nobody named.
     if op.path != format!("{}/{}", options.path_prefix, op.name) {
         return Err(unsafe_id("path", PATH_BINDING_RULE));
     }
@@ -156,9 +139,6 @@ const SAFE_NAME_RULE: &str =
 
 /// Whether an operation name is safe to expose as a CLI argument and to
 /// look up in the IR table.
-///
-/// Anything else could carry whitespace, control characters or shell
-/// metacharacters into help output and error messages.
 pub fn is_safe_op_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_OP_NAME_BYTES
@@ -172,22 +152,18 @@ pub const MAX_OP_NAME_BYTES: usize = 128;
 /// Longest accepted request path.
 pub const MAX_PATH_BYTES: usize = 256;
 
-/// Whether a request path is safe to join onto a base URL.
-///
-/// See [`check_path`] for the rules; this is the boolean form, used to
-/// re-check paths that arrive from outside the compiler (a cache file).
+/// Whether a request path is safe to join onto a base URL. Used to
+/// re-check paths from outside the compiler (a cache file).
 pub fn is_safe_path(path: &str) -> bool {
     check_path(path).is_ok()
 }
 
 /// Check a request path, returning why it was rejected.
 ///
-/// The rules exist for one reason: the request URL is `base_url + path`,
-/// concatenated as text. A path that starts a new authority (`//host`),
-/// injects userinfo (`@host`), names a scheme, or walks up with `..` would
-/// silently retarget the request - and send the bearer token to whoever
-/// owns that host. Only an absolute path of conservative characters is
-/// accepted; percent escapes are rejected rather than decoded.
+/// The request URL is `base_url + path` as text, so a new authority
+/// (`//host`, `@host`), a scheme or a `..` would send the bearer token to
+/// another host. Only an absolute path of conservative characters passes;
+/// percent escapes are rejected rather than decoded.
 fn check_path(path: &str) -> Result<(), &'static str> {
     if path.is_empty() || !path.starts_with('/') {
         return Err("a request path must start with `/`");

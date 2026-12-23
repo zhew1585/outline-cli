@@ -1,10 +1,8 @@
 //! Compile the vendored OpenAPI spec into a static IR data table.
 //!
-//! The parsing itself lives in the `spec-compile` crate, which `otl spec
-//! sync` also uses at run time - so the built-in table and a synced one
-//! are produced by exactly one implementation. This script only renders
-//! the compiled table as `static OPS` into `$OUT_DIR/ir_table.rs`. It
-//! produces a data table only, never per-endpoint functions.
+//! Parsing lives in the `spec-compile` crate, shared with `otl spec sync`.
+//! This script renders the compiled table as `static OPS` into
+//! `$OUT_DIR/ir_table.rs`, and the agent skill into `$OUT_DIR/skill_asset.rs`.
 
 use std::env;
 use std::fmt::Write as _;
@@ -15,14 +13,10 @@ use spec_compile::{
     BodyKind, CompiledField, CompiledOp, CompiledParam, FieldContainer, ScalarKind,
 };
 
-/// Outline URL convention: every RPC path lives under this prefix. This is
-/// an Outline-specific rule, so it is applied here (the otl layer), never
-/// in the engine or the compiler - the engine joins `base_url + op.path`
-/// verbatim.
+/// Outline URL convention: every RPC path lives under this prefix. Copy of
+/// `otl::spec::API_PATH_PREFIX`, which a build script cannot import.
 const API_PATH_PREFIX: &str = "/api";
-/// Outline envelope convention: the payload of a success response lives
-/// under `data`. Service-specific, so it is applied here (the otl layer)
-/// and never in the engine or the compiler.
+/// Outline envelope convention: a success payload lives under `data`.
 const ENVELOPE_DATA_PROPERTY: &str = "data";
 /// Must match `engine::ir::IR_SCHEMA_VERSION`; asserted in generated code.
 const IR_SCHEMA_VERSION: u32 = 8;
@@ -63,12 +57,8 @@ fn env_var(name: &str) -> String {
 
 // --- the agent skill ---------------------------------------------------
 //
-// The skill document is authored as markdown in this crate and compiled in
-// exactly the way the IR table is: rendered into `$OUT_DIR` and included,
-// never opened at run time. `otl skill install` writes a copy of it into
-// the user's agent skill directory and `otl doctor` compares that copy's
-// version with the one below, so the version needs exactly one home - the
-// document's own frontmatter, which is also the copy the agent reads.
+// Compiled in like the IR table, never opened at run time. Its version has
+// one home: the document's own frontmatter.
 
 /// The authored skill document, relative to this crate.
 const SKILL_SOURCE: &str = "skill/SKILL.md";
@@ -118,11 +108,8 @@ fn render_skill(manifest_dir: &str) {
     }
 }
 
-/// One top-level frontmatter value of the skill document.
-///
-/// Only the leading frontmatter block is searched, and only lines with no
-/// indentation: a nested `metadata:` entry of the same name must not be
-/// able to decide what version the binary reports.
+/// One top-level frontmatter value of the skill document. Indented lines
+/// are ignored, so a nested `metadata:` entry cannot set the version.
 fn frontmatter_value(document: &str, key: &str) -> String {
     let mut lines = document.lines();
     if lines.next() != Some(FRONTMATTER_FENCE) {
@@ -156,10 +143,7 @@ fn check_skill(document: &str, name: &str, version: &str) {
     if !usable_version {
         panic!("the skill version {version:?} is not a three-part numeric version");
     }
-    // A carriage return would make the installed copy differ byte for byte
-    // from this one on the platform that wrote it, so "already up to date"
-    // could never be answered. Other control characters would travel into
-    // whatever renders the document.
+    // A carriage return would make the installed copy never compare equal.
     if let Some(bad) = document
         .chars()
         .find(|c| c.is_control() && *c != '\n' && *c != '\t')
@@ -310,9 +294,6 @@ fn render_param(out: &mut String, param: &CompiledParam) {
 }
 
 /// Name of the `engine::ir::BodyMode` variant for a compiled body kind.
-///
-/// Exhaustive on purpose: a new variant in the compiler must be mapped
-/// here (and in the runtime conversion) rather than defaulted.
 fn body_mode_variant(kind: BodyKind) -> &'static str {
     match kind {
         BodyKind::KeyValue => "KeyValue",

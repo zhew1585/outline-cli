@@ -1,30 +1,16 @@
 //! Text rules for strings that come out of an untrusted document.
 //!
-//! Everything compiled into the IR is eventually printed: summaries by
-//! `api list`, content types and parameter names by validation errors,
-//! enum values by "allowed values are ..." diagnostics. A terminal reads
-//! some of those bytes as commands - `ESC [ ... m` recolours, `ESC ] 52 ; ...`
-//! writes the clipboard, a bare `\r` rewrites the line the user just read,
-//! and a `\n` or `\t` forges a row in a line-oriented output format.
-//!
-//! So text from a document is treated as data, never as terminal input:
-//!
-//! - display-only text (a summary) is SANITIZED - dangerous characters are
-//!   dropped and the length is capped, which cannot break anything because
-//!   nothing dispatches on it;
-//! - text with meaning (parameter names, content types, formats, enum
-//!   values) is VALIDATED - it is compared against user input or sent on
-//!   the wire, so silently rewriting it would change behaviour. A document
-//!   that carries control characters there is rejected as a whole.
-//!
-//! Lengths are capped as well: a single 9 MiB summary is a denial of
-//! service against both the terminal and the IR cache.
+//! Everything compiled into the IR is eventually printed, and a terminal
+//! reads some bytes as commands (escape sequences, `\r`, row-forging `\n`
+//! and `\t`). Display-only text (a summary) is sanitized; text with meaning
+//! (parameter names, content types, formats, enum values) is validated, and
+//! a document carrying control characters there is rejected. Lengths are
+//! capped too.
 
 /// Longest summary kept, in characters (not bytes).
 pub const MAX_SUMMARY_CHARS: usize = 200;
-/// The same limit expressed in bytes, for validating a summary that was
-/// already compiled (a cached one): UTF-8 needs up to four bytes per
-/// character, so this is the widest a legitimate summary can be.
+/// The same limit in bytes (four per UTF-8 character), for validating an
+/// already compiled summary such as a cached one.
 pub const MAX_SUMMARY_BYTES: usize = MAX_SUMMARY_CHARS * 4;
 /// Longest accepted request-body parameter name, in bytes.
 pub const MAX_PARAM_NAME_BYTES: usize = 128;
@@ -35,25 +21,14 @@ pub const MAX_FORMAT_BYTES: usize = 64;
 /// Longest accepted single enum value, in bytes.
 pub const MAX_ENUM_VALUE_BYTES: usize = 256;
 /// Most response fields kept for one operation.
-///
-/// Each one can become a table column and a cached `FieldSpec`, so an
-/// unbounded list is both an unreadable table and unbounded IR.
 pub const MAX_RESPONSE_FIELDS: usize = 256;
 
 /// Most enum values kept for one parameter.
-///
-/// Every one of them can end up in a single "allowed values" diagnostic,
-/// so an unbounded enum is a terminal flood; it is also unbounded IR.
 pub const MAX_ENUM_VALUES: usize = 256;
 
-/// Whether a character must never reach a terminal verbatim.
-///
-/// `char::is_control` covers the Unicode `Cc` category: the C0 range
-/// (including `\n`, `\r`, `\t`, `NUL` and `ESC`), `DEL`, and the C1 range.
-/// The rest are the characters that move text around without being
-/// controls: the Unicode line/paragraph separators, and the bidi overrides
-/// and isolates that can visually reorder a line (making `documents.info`
-/// read as something else).
+/// Whether a character must never reach a terminal verbatim: Unicode `Cc`
+/// controls, line/paragraph separators, BOM, and bidi overrides and isolates
+/// that can visually reorder a line.
 fn is_dangerous(character: char) -> bool {
     character.is_control()
         || matches!(character, '\u{2028}' | '\u{2029}' | '\u{feff}')
@@ -68,10 +43,7 @@ pub fn is_display_safe(text: &str, max_bytes: usize) -> bool {
 }
 
 /// Drop dangerous characters and cap the length, for display-only text.
-///
-/// Collapses runs of whitespace to single spaces on the way (a summary is
-/// one line) and trims the result, so a document cannot pad output with
-/// leading blanks either.
+/// Whitespace runs collapse to single spaces and the result is trimmed.
 pub fn sanitize_display(text: &str) -> String {
     let cleaned: String = text
         .chars()

@@ -1,18 +1,9 @@
 //! Response-field walking: the bounded pre-order list `api describe`
 //! rebuilds a tree from.
 //!
-//! Split out of the parameter walk it shares [`Walk`] with, because the two
-//! answer different questions. A request object stays FLAT - `key=value`
-//! can only address top-level properties - while a response object is
-//! walked recursively, so this half is where nesting, the depth limit and
-//! recursive models are decided.
-//!
-//! Nothing recursive reaches the IR: the tree is stored as a flat list in
-//! pre-order, each entry carrying its depth. That keeps decoding an
-//! untrusted cache non-recursive, and it is why every rule this file
-//! maintains (a child is exactly one level deeper than its parent, that
-//! parent is a container, and a field whose properties are missing says so)
-//! is re-checked by `rules::check_text` before the list is used.
+//! The tree is stored as a flat pre-order list with a depth per entry, so
+//! decoding an untrusted cache stays non-recursive. `rules::check_text`
+//! re-checks the list's invariants before it is used.
 
 use std::collections::HashSet;
 
@@ -25,13 +16,9 @@ use crate::{CompileError, CompiledField, FieldContainer};
 /// the pointer escape for the `/` in `application/json`.
 const SUCCESS_SCHEMA_POINTER: &str = "/responses/200/content/application~1json/schema";
 
-/// Fields of one item of an operation's success payload.
-///
-/// The envelope (`{"data": ...}`, named by the caller) and the
-/// list-vs-object distinction are resolved here; an operation whose
-/// document describes no success schema, or whose payload is not an
-/// object, yields no fields and leaves the renderer to fall back on the
-/// data it receives.
+/// Fields of one item of an operation's success payload, unwrapping the
+/// caller-named envelope and a list. Empty when the document describes no
+/// success schema.
 pub(crate) fn extract_response_fields(
     post: &Value,
     components: &Value,
@@ -57,13 +44,9 @@ pub(crate) fn extract_response_fields(
     Ok(fields)
 }
 
-/// Whether a response subtree reached the list in full.
-///
-/// Only one thing cuts a subtree short: a `$ref` that is already open on the
-/// current branch, i.e. a recursive model. The flag travels up to the field
-/// that owns the subtree, which records it as
-/// [`CompiledField::children_omitted`] - the alternative is a field that
-/// looks exactly like an object with no properties.
+/// Whether a response subtree reached the list in full. Only a recursive
+/// model (a `$ref` already open on the branch) cuts one short; the owning
+/// field records it as [`CompiledField::children_omitted`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Emitted {
     /// Everything the schema declares for this subtree is in the list.
@@ -126,11 +109,8 @@ impl Walk<'_> {
     ) -> Result<Emitted, CompileError> {
         check_depth(schema_depth)?;
         if schema.get("oneOf").is_some() || schema.get("anyOf").is_some() {
-            // Alternatives are not one guaranteed response shape. The
-            // parent still records `Union`, but inventing shared children
-            // here would teach callers paths that may not exist. `Whole`,
-            // not `Cut`: a union's children are not omitted, they do not
-            // exist as one shape, and `FieldContainer::Union` says so.
+            // Alternatives are not one response shape, so no children are
+            // listed; the parent records `Union`. Nothing is omitted.
             return Ok(Emitted::Whole);
         }
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
@@ -159,12 +139,8 @@ impl Walk<'_> {
         Ok(emitted)
     }
 
-    /// Collect every `allOf` branch of one schema.
-    ///
-    /// One cut branch cuts the composition: `allOf: [$ref Self]` is exactly
-    /// how a recursive field is written in a real document, and the
-    /// properties the object contributes alongside it are then only part of
-    /// what it declares.
+    /// Collect every `allOf` branch of one schema. One cut branch cuts the
+    /// composition (`allOf: [$ref Self]` is how a recursive field is written).
     fn collect_all_of(
         &self,
         schema: &Value,
@@ -225,11 +201,7 @@ impl Walk<'_> {
         active_refs: &mut HashSet<String>,
     ) -> Result<Emitted, CompileError> {
         if !active_refs.insert(reference.to_string()) {
-            // The finite prefix already emitted on this branch is useful;
-            // repeating it to the depth limit is neither useful nor stable.
-            // Reported as `Cut` so the field that owns this subtree can say
-            // its properties are not listed, rather than passing for an
-            // object that has none.
+            // Recursive model: keep the prefix already emitted.
             return Ok(Emitted::Cut);
         }
         let result = match resolve_ref(reference, self.components) {
@@ -283,13 +255,7 @@ impl Walk<'_> {
     }
 
     /// Collect one field's own properties, and report whether any were left
-    /// out.
-    ///
-    /// The two ways that happens are deliberately not distinguished in the
-    /// output: a recursive model (reported by [`Emitted::Cut`]) and a field
-    /// at the depth limit. Both mean the same thing to a caller - the
-    /// properties exist and are not in this list - and both are answered by
-    /// looking at the model this field repeats.
+    /// out, by a recursive model or by the depth limit.
     fn collect_children(
         &self,
         prop: &Value,
@@ -299,12 +265,8 @@ impl Walk<'_> {
         active_refs: &mut HashSet<String>,
     ) -> Result<bool, CompileError> {
         if usize::from(field_depth) >= MAX_SCHEMA_DEPTH {
-            // The limit, not the schema. Only a container can have
-            // properties to leave out (a union's are not listed at any
-            // depth, by design), and only one that DECLARES some: claiming
-            // omitted properties for an empty object would send a caller
-            // looking for a shape that does not exist, which is the same
-            // class of lie the flag exists to prevent.
+            // Only an object or array that declares properties has some to
+            // leave out.
             return Ok(
                 matches!(container, FieldContainer::Object | FieldContainer::Array)
                     && self.declares_properties(prop, 0, &mut HashSet::new())?,
@@ -317,32 +279,12 @@ impl Walk<'_> {
     }
 
     /// Whether a schema declares any property at all, following `$ref`,
-    /// `allOf` and `items` the way the walk itself does.
+    /// `allOf` and `items` the way the walk does. Asked only at the depth
+    /// limit.
     ///
-    /// Asked only at the depth limit, where the walk stops before it can
-    /// find out by walking: the answer decides whether that field says its
-    /// properties were left out. A structural question, so it looks for a
-    /// non-empty `properties` map and nothing else - it never emits a
-    /// field.
-    ///
-    /// It needs a cycle guard of its own, and it must be ITS OWN. Two
-    /// wrong versions preceded this one, in both directions:
-    ///
-    /// - with no guard at all, `{"type":"array","items":{"$ref":"Self"}}`
-    ///   recursed until [`check_depth`] refused the whole document, so that
-    ///   schema compiled near the top - where the walk cuts it - and failed
-    ///   to compile at the limit;
-    /// - with the WALK's `active_refs` shared in, a recursive object model
-    ///   answered "declares nothing" the moment it was asked, because its
-    ///   own reference is by definition open on the branch that reached it.
-    ///   `Node = {properties: {back: $ref Node}}` then reported `back` as
-    ///   having no properties, which is the "deny a path that exists"
-    ///   direction the flag exists to prevent.
-    ///
-    /// The two sets answer different questions: `active_refs` means "open
-    /// on the walk's branch", `visited` means "already examined by THIS
-    /// probe". Seeded empty per call, so the answer depends on the schema
-    /// and not on where the walk happens to be.
+    /// `visited` is this probe's own cycle guard, seeded empty per call. It
+    /// must not be the walk's `active_refs`: a recursive model's reference
+    /// is always open there, so it would wrongly answer "declares nothing".
     fn declares_properties(
         &self,
         schema: &Value,
@@ -351,9 +293,7 @@ impl Walk<'_> {
     ) -> Result<bool, CompileError> {
         check_depth(depth)?;
         if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
-            // A reference this probe has already followed cannot add a
-            // property it has not already counted, so the cycle closes as
-            // "nothing more here" instead of as an error.
+            // A cycle adds nothing new rather than being an error.
             if !visited.insert(reference.to_string()) {
                 return Ok(false);
             }
@@ -382,9 +322,8 @@ impl Walk<'_> {
         Ok(false)
     }
 
-    /// Classify a response property without changing its scalar wire type.
-    /// Keeping this separate from `ParamType` avoids making request parsing
-    /// pretend it can assemble nested objects from flat arguments.
+    /// Classify a response property's container shape, separately from its
+    /// scalar wire type.
     fn field_container(
         &self,
         schema: &Value,
@@ -462,10 +401,8 @@ mod tests {
         );
     }
 
-    /// A recursive model has no finite expansion, so the walk stops - and
-    /// the field that owns the cut subtree must SAY so. Without the flag it
-    /// is indistinguishable from an object with no properties, which denies
-    /// a path (`manager.manager.id`) that the API really serves.
+    /// A recursive model has no finite expansion, so the walk stops and the
+    /// field that owns the cut subtree is flagged.
     #[test]
     fn a_recursive_model_marks_the_field_whose_children_it_cut() {
         let raw = serde_json::json!({
@@ -498,16 +435,13 @@ mod tests {
             [
                 ("node", 0, FieldContainer::Object, false),
                 ("id", 1, FieldContainer::None, false),
-                // The recursion stops here, and the field admits it.
                 ("manager", 1, FieldContainer::Object, true),
             ]
         );
     }
 
-    /// `allOf: [$ref Self, {props}]` - a recursive model with extra fields
-    /// of its own - is where "children omitted" and "children listed" are
-    /// both true of one field. An earlier validator rejected exactly this
-    /// document, so the shape is pinned here as well as accepted.
+    /// `allOf: [$ref Self, {props}]`: one field both lists children and has
+    /// some omitted.
     #[test]
     fn a_recursive_model_with_extra_properties_lists_them_and_marks_the_rest() {
         let raw = serde_json::json!({
@@ -536,17 +470,13 @@ mod tests {
             [
                 ("node", 0, false),
                 ("id", 1, false),
-                // Both at once: `note` is listed below it, the recursive
-                // half is not, and the flag reports the half that is gone.
                 ("manager", 1, true),
                 ("note", 2, false),
             ]
         );
     }
 
-    /// A cut inside an ARRAY item marks the array, not something else: the
-    /// children of an array field describe one item, so that is the field
-    /// whose shape is incomplete.
+    /// A cut inside an array item marks the array field.
     #[test]
     fn a_recursive_model_inside_an_array_marks_the_array_field() {
         let raw = serde_json::json!({
@@ -582,18 +512,9 @@ mod tests {
         );
     }
 
-    /// The flag is a claim about the SCHEMA, so an object that declares no
-    /// properties must not carry it - not even at the depth limit, where
-    /// the walk stops before it could find out by walking. Claiming omitted
-    /// properties for an empty object sends a caller looking for a shape
-    /// that does not exist.
-    ///
-    /// The fixture lands the fields EXACTLY at the limit and asserts they
-    /// are present. An earlier version nested them past it, so they were
-    /// never emitted, nothing was asserted, and the test passed against the
-    /// over-claiming code it was written to catch. The sibling that does
-    /// declare a property is checked in the same breath, so a "fix" that
-    /// stopped setting the flag at the limit fails here too.
+    /// An object that declares no properties never carries the flag, even
+    /// at the depth limit. The fixture lands the fields exactly at the limit
+    /// and asserts they are present, with a sibling that does declare one.
     #[test]
     fn an_object_with_no_properties_never_claims_omitted_children() {
         let mut schema = serde_json::json!({"type": "object", "properties": {
@@ -655,18 +576,9 @@ mod tests {
         );
     }
 
-    /// A recursive OBJECT at the depth limit still says its properties
-    /// were left out. This is the direction that matters: the model does
-    /// have properties, they are not in the list, and reporting `false`
-    /// would tell an agent that `back.a` and `back.back` do not exist.
-    ///
-    /// The fixture matters as much as the assertion. The recursive
-    /// reference has to be OPEN ON THE BRANCH when the limit is reached -
-    /// which is why `Node` is entered through a property and the depth is
-    /// spent INSIDE it - because that is the state in which sharing the
-    /// walk's `active_refs` with the probe answered "declares nothing". A
-    /// fixture that reached the limit through plain objects would pass
-    /// against that regression and assert nothing.
+    /// A recursive object at the depth limit still says its properties were
+    /// left out. The recursive reference must be open on the branch when the
+    /// limit is reached, so the depth is spent inside `Node`.
     #[test]
     fn a_recursive_object_at_the_depth_limit_still_reports_omitted_children() {
         // `back` lands at MAX_SCHEMA_DEPTH: node(0), Node's own properties
@@ -722,12 +634,8 @@ mod tests {
         );
     }
 
-    /// The same document must compile whether the recursion sits near the
-    /// top or at the depth limit. It did not: the depth-limit probe had no
-    /// cycle guard of its own, so a self-referencing ARRAY (which the walk
-    /// cuts happily) recursed until the depth check refused the whole
-    /// document - the identical schema accepted or rejected by where it
-    /// happens to sit.
+    /// A self-referencing array compiles whether it sits near the top or at
+    /// the depth limit.
     #[test]
     fn a_self_referencing_array_compiles_at_every_depth() {
         let loop_list = serde_json::json!({
