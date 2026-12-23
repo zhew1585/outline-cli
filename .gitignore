@@ -3,3 +3,6 @@
 .DS_Store
 .memlog.md
 .lavish/
+# Local-only: machine details and specs, never published.
+/roles/
+/docs/spec/
