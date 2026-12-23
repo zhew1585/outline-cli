@@ -15,11 +15,6 @@ use std::collections::BTreeSet;
 use common::export::{row, server_with, tree, COLLECTION};
 use common::{blocking, otl_at};
 use predicates::prelude::*;
-// `json!` is only reached by the Unix-gated tests below, so on another
-// target it is genuinely unused. Silenced per target rather than dropped:
-// CI runs clippy with `-D warnings` on Windows too, and an unused import
-// there fails that leg while looking perfectly fine here.
-#[cfg_attr(not(unix), allow(unused_imports))]
 use serde_json::{json, Value};
 use wiremock::MockServer;
 
@@ -275,7 +270,6 @@ async fn a_write_that_cannot_be_placed_leaves_the_old_content_alone() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_symlink_at_the_destination_is_replaced_not_written_through() {
     // With `--overwrite`, writing a fresh temp file and renaming it over
@@ -325,7 +319,6 @@ async fn a_symlink_at_the_destination_is_replaced_not_written_through() {
         .contains("body of a"));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_output_directory_that_is_a_symlink_is_refused() {
     use std::os::unix::fs::symlink;
@@ -353,7 +346,6 @@ async fn an_output_directory_that_is_a_symlink_is_refused() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_can_never_leave_an_empty_document_file() {
     // The property the placeholder broke, watched on the path that HAD the
@@ -427,12 +419,11 @@ async fn a_crash_can_never_leave_an_empty_document_file() {
         .contains("body of e"));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_successful_export_reports_itself_as_durable() {
     // `durable` exists so an automated backup can tell "written" from
-    // "written and flushed". On Unix, where a directory CAN be flushed, the
-    // happy path must report true - otherwise the field is noise.
+    // "written and flushed". The happy path must report true - otherwise
+    // the field is noise.
     let server = server_with(vec![row("a", "Alpha", None), row("b", "Beta", Some("a"))]).await;
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("export");
@@ -454,37 +445,6 @@ async fn a_successful_export_reports_itself_as_durable() {
     assert_eq!(parsed["stray"], json!([]));
 }
 
-#[cfg(not(unix))]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_platform_that_cannot_flush_reports_unconfirmed_durability() {
-    // The counterpart, and the reason `durable` is a tri-state: a platform
-    // with no way to flush a directory must say so rather than claim a
-    // guarantee nothing checked.
-    let server = server_with(vec![row("a", "Alpha", None)]).await;
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("export");
-    let uri = server.uri();
-    let target = out.clone();
-    let output = blocking(move || {
-        otl_at(&uri)
-            .args(["docs", "export", "--collection", COLLECTION, "--out"])
-            .arg(&target)
-            .output()
-            .unwrap()
-    })
-    .await;
-
-    assert_eq!(output.status.code(), Some(0));
-    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        parsed["durable"],
-        Value::Null,
-        "an unflushable platform must not report durable: true"
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("could not be confirmed"));
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_created_parent_that_cannot_be_flushed_is_reported() {
     // This is the test that goes RED if the parent-flush loop is deleted.
@@ -548,7 +508,6 @@ async fn a_created_parent_that_cannot_be_flushed_is_reported() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relative_output_path_is_not_a_false_alarm() {
     // `--out backup` and `--out ./backup` name the same directory, and used
@@ -587,7 +546,6 @@ async fn a_relative_output_path_is_not_a_false_alarm() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_absolute_output_path_stays_clean_too() {
     // The shape every other test in this file uses, asserted explicitly so
@@ -617,7 +575,6 @@ async fn an_absolute_output_path_stays_clean_too() {
     assert_eq!(tree(&out), BTreeSet::from(["Alpha.md".to_string()]));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leftover_temporary_file_explains_itself_on_the_next_run() {
     // A stray temp file is hidden, so `ls` shows an empty directory. The

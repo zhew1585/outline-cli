@@ -11,7 +11,6 @@ use std::fs::{self, DirBuilder};
 use std::path::Path;
 
 use crate::auth::error::StoreError;
-#[cfg(unix)]
 use crate::auth::paths::{DIR_MODE, FORBIDDEN_MODE_BITS};
 use crate::auth::secret_file::display;
 
@@ -19,26 +18,23 @@ use crate::auth::secret_file::display;
 /// group- or other-WRITE. Write access is what lets another user swap the
 /// credential file or the refresh lock; read access is governed by the
 /// files' own 0600, so a conventional 0755 `~/.config` is fine.
-#[cfg(unix)]
 const DIR_FORBIDDEN_WRITE_BITS: u32 = 0o022;
 
 /// What the platform can say about a credential file's permissions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Permissions {
-    /// Unix: only the owner can read or write (no group/other bits).
+    /// Only the owner can read or write (no group/other bits).
     OwnerOnly {
         /// Rendered octal mode, e.g. `0600`.
         mode: String,
     },
-    /// Unix: someone other than the owner has access.
+    /// Someone other than the owner has access.
     TooOpen {
         /// Rendered octal mode, e.g. `0644`.
         mode: String,
     },
     /// The file does not exist yet.
     Missing,
-    /// Windows: POSIX permission bits do not exist on this platform.
-    NotApplicable,
     /// Metadata could not be read.
     Unknown {
         /// I/O failure description.
@@ -56,10 +52,6 @@ impl Permissions {
                 format!("{mode} - TOO OPEN, other users can read it; run `chmod 600` on it")
             }
             Self::Missing => "file does not exist yet".to_string(),
-            Self::NotApplicable => "not applicable on Windows: this platform has no POSIX \
-                 permission bits, so otl does not set any. Protection relies \
-                 entirely on the per-user ACL of your profile directory."
-                .to_string(),
             Self::Unknown { reason } => format!("could not be determined ({reason})"),
         }
     }
@@ -97,7 +89,6 @@ pub fn permissions(path: &Path) -> Permissions {
 }
 
 /// Classify already-fetched metadata.
-#[cfg(unix)]
 pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
     use std::os::unix::fs::MetadataExt;
 
@@ -108,12 +99,6 @@ pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
     } else {
         Permissions::TooOpen { mode: rendered }
     }
-}
-
-/// Classify already-fetched metadata (Windows has no bits to classify).
-#[cfg(not(unix))]
-pub(crate) fn classify(_metadata: &fs::Metadata) -> Permissions {
-    Permissions::NotApplicable
 }
 
 /// Create `dir` if needed, then require it to be safe to keep secrets in.
@@ -157,14 +142,6 @@ fn create_dir(dir: &Path) -> Result<(), StoreError> {
 }
 
 /// A `DirBuilder` that creates the directory owner-only.
-///
-/// Two `cfg` functions rather than one function with a `cfg` block inside:
-/// the mode is the only thing that needs `mut`, so a single binding is
-/// `unused_mut` on Windows - which `cargo clippy -- -D warnings` on
-/// windows-latest treats as an error. Every other platform difference in this
-/// module is already shaped this way, and this one being different is what
-/// let it break the Windows build.
-#[cfg(unix)]
 fn dir_builder() -> DirBuilder {
     use std::os::unix::fs::DirBuilderExt;
 
@@ -173,21 +150,10 @@ fn dir_builder() -> DirBuilder {
     builder
 }
 
-/// A plain `DirBuilder`: Windows has no POSIX bits to ask for.
-///
-/// The directory is protected by the per-user ACL of the profile directory it
-/// is created under, which is the same thing that protects the credential
-/// file there. Stated rather than left implied - see [`Permissions`].
-#[cfg(not(unix))]
-fn dir_builder() -> DirBuilder {
-    DirBuilder::new()
-}
-
 /// Refuse a credential directory anyone but its owner can write to.
 ///
 /// Checked on the OPENED directory, so the answer describes the directory
 /// the subsequent operations will actually use.
-#[cfg(unix)]
 pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     use std::fs::File;
     use std::os::unix::fs::MetadataExt;
@@ -224,18 +190,11 @@ pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Windows has no POSIX bits; the per-user profile ACL governs this.
-#[cfg(not(unix))]
-pub fn require_private_dir(_dir: &Path) -> Result<(), StoreError> {
-    Ok(())
-}
-
-/// The directory's octal mode, where the platform has one.
+/// The directory's octal mode, or `None` when it cannot be read.
 ///
 /// Reported rather than judged: [`require_private_dir`] decides usability,
 /// this exists so a health report can state the real mode instead of a
 /// reassuring label.
-#[cfg(unix)]
 pub fn directory_mode(dir: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -243,19 +202,7 @@ pub fn directory_mode(dir: &Path) -> Option<String> {
     Some(format!("{:04o}", metadata.mode() & 0o777))
 }
 
-/// The directory's octal mode (Windows has none).
-#[cfg(not(unix))]
-pub fn directory_mode(_dir: &Path) -> Option<String> {
-    None
-}
-
-/// Unix-only by construction: every test in here is about POSIX permission
-/// bits and symlinks, and Windows has neither to assert on. Gated on the
-/// MODULE rather than on each item, because a `#[cfg(unix)]` test beside a
-/// plain `use super::*` leaves that import unused on Windows - which
-/// `clippy -- -D warnings` fails on there and nowhere else. That is the
-/// mistake `scripts/win-check.sh` exists to catch, and it caught this one.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 

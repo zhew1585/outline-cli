@@ -78,8 +78,6 @@ jobs:
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: bash scripts/install-linux-musl-toolchain.sh
       - name: check binary size
-        # `shell: bash` is explicit so this keeps working unchanged if a
-        # non-Unix runner is ever added back to the matrix.
         shell: bash
         env:
           BINARY_SIZE_TARGET: ${{ matrix.target }}

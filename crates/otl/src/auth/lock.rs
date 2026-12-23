@@ -170,7 +170,6 @@ mod tests {
         assert!(text.contains("stuck otl process"), "{text}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_lock_file_is_created_owner_only() {
         use std::os::unix::fs::PermissionsExt;
@@ -181,7 +180,6 @@ mod tests {
         assert_eq!(mode, crate::auth::paths::FILE_MODE, "got {mode:04o}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_pre_planted_over_wide_lock_file_is_refused() {
         // Another user who can write the directory could leave a lock file
@@ -198,7 +196,6 @@ mod tests {
         assert!(error.to_string().contains("0666"), "{error}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_lock_path_is_refused() {
         use std::os::unix::fs::PermissionsExt;
@@ -214,7 +211,6 @@ mod tests {
         assert!(error.to_string().contains("symbolic link"), "{error}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_world_writable_credential_directory_is_refused() {
         use std::os::unix::fs::PermissionsExt;
@@ -230,7 +226,6 @@ mod tests {
         let _ = std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_lock_replaced_underneath_us_is_detected() {
         // Simulates the substitution attack: the pathname is repointed at a

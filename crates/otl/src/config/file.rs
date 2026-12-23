@@ -28,9 +28,8 @@ const SCHEMA_HINT: &str = "valid keys are `default_profile` and `profiles` at th
 
 /// The default config directory for `otl`.
 ///
-/// This is `~/.config/outline-cli` on Linux and macOS, and
-/// `%APPDATA%\outline-cli\config` on Windows. `None` when no home directory
-/// can be determined.
+/// This is `~/.config/outline-cli` on Linux and macOS. `None` when no home
+/// directory can be determined.
 pub fn config_dir() -> Option<PathBuf> {
     crate::user_dirs::config_dir(APP_DIR_NAME)
 }

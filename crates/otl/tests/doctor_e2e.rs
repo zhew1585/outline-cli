@@ -144,7 +144,6 @@ async fn a_rejected_credential_exits_four() {
 /// sent" would hold simply because there was nothing to send, and the test
 /// would pass even if `doctor` decided to ignore the unusable file. With it,
 /// there IS a usable credential and the run still has to refuse to use one.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_over_wide_credential_file_exits_two_before_anything_is_sent() {
     use std::os::unix::fs::PermissionsExt;
@@ -292,7 +291,6 @@ async fn an_unparsable_config_file_exits_two_from_the_configuration_check() {
 /// confidentiality or integrity failure - and a warning never changes the
 /// exit code, which is right because no other command fails in this state
 /// either.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writable_directory_around_a_sound_file_is_a_warning() {
     use std::os::unix::fs::PermissionsExt;
@@ -354,7 +352,6 @@ async fn a_writable_directory_around_a_sound_file_is_a_warning() {
 
 /// The same case with the network on: the credential is actually used, which
 /// is the half `--offline` cannot show.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_writable_directory_does_not_stop_the_instance_from_being_checked() {
     use std::os::unix::fs::PermissionsExt;
@@ -422,7 +419,6 @@ async fn an_instance_answering_with_something_other_than_json_exits_one() {
 /// The two checks agree: `permissions()` uses `symlink_metadata` (no link
 /// following) and `read_checked` opens `O_NOFOLLOW`, so a dangling link is
 /// a file problem in both.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dangling_credential_symlink_is_reported_as_a_file_problem() {
     let api = instance(200).await;

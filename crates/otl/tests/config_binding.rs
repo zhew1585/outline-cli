@@ -221,28 +221,21 @@ fn a_blank_profile_api_key_variable_counts_as_unset() {
 
 #[test]
 fn profile_key_variable_matching_follows_the_platform_case_rule() {
-    // Windows: names are case-insensitive, but the environment block keeps
-    // whatever case was used to set them, so a scan must fold case or it
-    // reports a variable that IS set as missing.
-    // POSIX: `outline_api_key_work` is a different variable and must not be
+    // `outline_api_key_work` is a different variable and must not be
     // accepted as the key for profile `work`.
-    for (name, case_insensitive, expected) in [
-        ("OUTLINE_API_KEY_WORK", false, Some("WORK")),
-        ("OUTLINE_API_KEY_WORK", true, Some("WORK")),
-        ("outline_api_key_work", false, None),
-        ("outline_api_key_work", true, Some("WORK")),
-        ("Outline_Api_Key_Work", true, Some("WORK")),
-        ("OUTLINE_API_KEY_SELF_HOSTED", true, Some("SELF_HOSTED")),
+    for (name, expected) in [
+        ("OUTLINE_API_KEY_WORK", Some("WORK")),
+        ("outline_api_key_work", None),
+        ("OUTLINE_API_KEY_SELF_HOSTED", Some("SELF_HOSTED")),
         // Not a per-profile variable at all.
-        ("OUTLINE_API_KEY", true, None),
-        ("OUTLINE_API_KEY", false, None),
-        ("OUTLINE_URL", true, None),
-        ("PATH", true, None),
+        ("OUTLINE_API_KEY", None),
+        ("OUTLINE_URL", None),
+        ("PATH", None),
     ] {
         assert_eq!(
-            otl::config::profile_api_key_suffix(name, case_insensitive).as_deref(),
+            otl::config::profile_api_key_suffix(name).as_deref(),
             expected,
-            "{name:?} (case_insensitive={case_insensitive})"
+            "{name:?}"
         );
     }
 }
@@ -252,7 +245,7 @@ fn the_derived_suffix_matches_what_the_variable_scan_produces() {
     // The two sides must agree, or a key that is set is never found.
     for profile in ["work", "personal", "self-hosted", "a.b", "X1"] {
         let variable = otl::config::api_key_var(profile).unwrap();
-        let scanned = otl::config::profile_api_key_suffix(&variable, false).unwrap();
+        let scanned = otl::config::profile_api_key_suffix(&variable).unwrap();
         assert_eq!(
             Some(scanned.as_str()),
             otl::config::api_key_var_suffix(profile).as_deref(),

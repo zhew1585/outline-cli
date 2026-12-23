@@ -13,7 +13,6 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 // --- findings [8] and [9]: never leave an undeletable registration --------
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_registration_that_cannot_be_saved_is_deleted_again() {
     // The window: DCR succeeded on the server, but the local save failed.
@@ -64,7 +63,6 @@ async fn a_registration_that_cannot_be_saved_is_deleted_again() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_orphan_that_cannot_be_undone_is_reported_with_its_client_id() {
     // Save failed AND the compensating delete failed: an application is
@@ -315,7 +313,6 @@ async fn concurrent_logins_never_leave_an_unmanaged_registration() {
 
 // --- finding [22]: a server-supplied client id is untrusted terminal text -
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_client_id_cannot_forge_diagnostic_lines() {
     use std::os::unix::fs::PermissionsExt;

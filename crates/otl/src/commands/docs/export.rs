@@ -31,7 +31,7 @@ use crate::session::Session;
 use crate::stdio;
 use crate::text;
 
-use super::dir::{self, Dir, Durability};
+use super::dir::{self, Dir};
 use super::frontmatter;
 use super::outdir::{self, Prepared};
 use super::target::{self, TempNames};
@@ -85,8 +85,7 @@ JSON shape:
       \"complete\": true,              // every enumerated document written
       \"enumeration_truncated\": false,// the CLI's page cap cut the listing
       \"limit_reached\": false,        // --limit cut it, because you asked
-      \"durable\": true,               // writes were flushed to disk;
-                                      // null = this platform cannot confirm
+      \"durable\": true,               // writes were flushed to disk
       \"stray\": [],                   // temporary files left behind, if any
       \"exported\": [\"Alpha.md\", \"Alpha/Beta.md\"],  // paths written,
                                       // relative to \"out\"
@@ -94,7 +93,7 @@ JSON shape:
     }
 
   The test for \"this backup is usable\" is `complete == true && durable !=
-  false`. A `durable` of null is not a failure. In `failed[]`, `id` is null
+  false`. In `failed[]`, `id` is null
   for a listing row that never had one, so a retry script can act on the
   entries where `id != null` and report the rest.")]
 pub struct ExportArgs {
@@ -214,9 +213,6 @@ struct Export<'a> {
     /// Temporary files that survived a successful publish, each a hidden
     /// copy of a document.
     stray: Vec<String>,
-    /// True when a directory could not be flushed because this platform
-    /// offers no way to do it, as opposed to because the flush failed.
-    durability_unconfirmed: bool,
     /// Directories whose entries could not be flushed to disk.
     ///
     /// The files are written and readable; what is unknown is whether they
@@ -246,7 +242,6 @@ impl<'a> Export<'a> {
             written_ids: HashSet::new(),
             undurable: Vec::new(),
             stray: Vec::new(),
-            durability_unconfirmed: false,
             // Only truncation the caller did NOT ask for makes the export
             // incomplete. `--limit N` stopping at N documents is the
             // requested outcome and stays exit 0 - the same boundary the
@@ -338,22 +333,13 @@ impl<'a> Export<'a> {
     }
 
     /// Fold one flush outcome into the run's durability verdict.
-    ///
-    /// Three outcomes, kept apart on purpose: flushed, could not be flushed
-    /// (a real failure), and cannot be flushed on this platform (not a
-    /// failure, but not a confirmation either - claiming durability there
-    /// would be a Windows branch pretending to have done the work).
-    fn record_durability(&mut self, path: &Path, outcome: Result<Durability, String>) {
-        match outcome {
-            Ok(Durability::Flushed) => {}
-            Ok(Durability::Unconfirmed) => self.durability_unconfirmed = true,
-            Err(reason) => {
-                stdio::write_diagnostic_line(&format!(
-                    "warning: could not flush {} to disk: {reason}",
-                    path.display()
-                ));
-                self.undurable.push(format!("{}: {reason}", path.display()));
-            }
+    fn record_durability(&mut self, path: &Path, outcome: Result<(), String>) {
+        if let Err(reason) = outcome {
+            stdio::write_diagnostic_line(&format!(
+                "warning: could not flush {} to disk: {reason}",
+                path.display()
+            ));
+            self.undurable.push(format!("{}: {reason}", path.display()));
         }
     }
 
@@ -544,17 +530,6 @@ impl<'a> Export<'a> {
             self.written.len(),
             self.root.display()
         ));
-        if self.durability_unconfirmed {
-            // Said once, plainly: the files are written, and this platform
-            // gives no way to confirm that their names survive a crash.
-            // Silence here would read as a confirmation.
-            stdio::write_diagnostic_line(
-                "notice: this platform cannot flush a directory through the \
-                 standard library, so whether the exported file names survive \
-                 a crash could not be confirmed (the JSON summary reports \
-                 \"durable\": null)",
-            );
-        }
         let reasons = self.shortfalls();
         if reasons.is_empty() {
             return Ok(());
@@ -562,18 +537,9 @@ impl<'a> Export<'a> {
         Err(CliError::partial(anyhow!("{}", reasons.join("\n"))))
     }
 
-    /// The durability verdict, as a JSON tri-state.
-    ///
-    /// `None` becomes `null`: this platform cannot flush a directory, so
-    /// neither `true` nor `false` would be a statement anything checked.
-    fn durable(&self) -> Option<bool> {
-        if !self.undurable.is_empty() {
-            return Some(false);
-        }
-        if self.durability_unconfirmed {
-            return None;
-        }
-        Some(true)
+    /// Whether every directory written was flushed to disk.
+    fn durable(&self) -> bool {
+        self.undurable.is_empty()
     }
 
     /// Whether the export delivered everything it was asked for, durably.
@@ -637,10 +603,7 @@ impl<'a> Export<'a> {
     ///   is what was requested - but a script asking "is this the whole
     ///   collection?" needs `complete && !limit_reached`.
     /// - `durable`: `true` when every directory written was flushed to
-    ///   disk, `false` when a flush was attempted and failed, and `null`
-    ///   when this platform cannot flush a directory at all. `null` is not
-    ///   a formality: reporting `true` there would be claiming a guarantee
-    ///   nothing checked.
+    ///   disk, `false` when a flush was attempted and failed.
     /// - `stray`: temporary files that survived a successful publish. Each
     ///   is a complete copy of a document sitting in the output tree under
     ///   a hidden name.

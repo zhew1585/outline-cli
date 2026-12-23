@@ -566,7 +566,6 @@ async fn a_bad_source_url_is_rejected_before_any_request() {
 ///
 /// The child is polled rather than waited on, so a regression fails this
 /// test instead of hanging the suite.
-#[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_instead_of_blocking() {
     use std::process::{Command as Proc, Stdio};

@@ -268,12 +268,6 @@ pub const FILE_READ_ALLOWLIST: &[Exception] = &[
     Exception {
         file: "crates/otl/src/auth/secret_file.rs",
         pattern: "File::open",
-        context: "match File::open(path) {",
-        count: 1,
-    },
-    Exception {
-        file: "crates/otl/src/auth/secret_file.rs",
-        pattern: "File::open",
         context: "let handle = File::open(dir)",
         count: 1,
     },
@@ -285,10 +279,7 @@ pub const FILE_READ_ALLOWLIST: &[Exception] = &[
     },
     Exception {
         // The `OpenOptionsExt` import, whose `mode()` is what passes 0600 to
-        // `open(2)`. Registered by the trait name rather than by the whole
-        // `use` line, because spelling the platform module path in a data
-        // literal here trips `portability.rs` - which cannot tell a string
-        // from an import, and should not have to.
+        // `open(2)`.
         file: "crates/otl/src/auth/secret_file.rs",
         pattern: "OpenOptions",
         context: "OpenOptionsExt",
@@ -302,20 +293,8 @@ pub const FILE_READ_ALLOWLIST: &[Exception] = &[
     },
     Exception {
         file: "crates/otl/src/auth/secret_file.rs",
-        pattern: "OpenOptions",
-        context: "OpenOptions::new()",
-        count: 1,
-    },
-    Exception {
-        file: "crates/otl/src/auth/secret_file.rs",
         pattern: ".open(",
         context: "options.open(path)",
-        count: 1,
-    },
-    Exception {
-        file: "crates/otl/src/auth/secret_file.rs",
-        pattern: ".open(",
-        context: ".open(path)",
         count: 1,
     },
     // The credential DIRECTORY, opened to fsync it after a rename.

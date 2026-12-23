@@ -1,8 +1,8 @@
 //! Where credentials live, and which profile they belong to.
 //!
 //! Paths always go through `directories`, never through hand-built
-//! `$HOME/...` strings: Windows has no `~/.config`, and assuming Unix
-//! layout is one of this project's explicit anti-patterns.
+//! `$HOME/...` strings: assuming one layout is one of this project's
+//! explicit anti-patterns.
 
 use std::env;
 use std::path::PathBuf;
@@ -37,16 +37,13 @@ pub const LOCK_FILE_NAME: &str = "credentials.lock";
 
 /// Permission bits the credential file is created with, and validated
 /// against on every read. Unix only.
-#[cfg(unix)]
 pub const FILE_MODE: u32 = 0o600;
 
 /// Permission bits the credential directory is created with. Unix only.
-#[cfg(unix)]
 pub const DIR_MODE: u32 = 0o700;
 
 /// Permission bits that must NOT be set on the credential file: anything
 /// granting group or other access. Unix only.
-#[cfg(unix)]
 pub const FORBIDDEN_MODE_BITS: u32 = 0o077;
 
 /// Maximum length of a profile name.
@@ -58,8 +55,7 @@ const PROFILE_NAME_PUNCTUATION: &str = "`-`, `_` and `.`";
 /// The directory holding the credential file.
 ///
 /// [`ENV_CONFIG_DIR`] wins when set; otherwise the platform per-user
-/// configuration directory (`~/.config/outline-cli` on Linux and macOS,
-/// `%APPDATA%\outline-cli` on Windows).
+/// configuration directory (`~/.config/outline-cli` on Linux and macOS).
 pub fn config_dir() -> Result<PathBuf, StoreError> {
     if let Some(dir) = non_empty_env(ENV_CONFIG_DIR) {
         return Ok(PathBuf::from(dir));

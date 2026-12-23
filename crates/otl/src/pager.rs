@@ -494,7 +494,6 @@ mod tests {
         assert_eq!(for_display("").0, "");
     }
 
-    #[cfg(unix)]
     #[test]
     fn spawns_the_pager_with_content_on_stdin() {
         // A pager receives the document on stdin, never as an argument.
@@ -521,7 +520,6 @@ mod tests {
         assert!(run(&pager, "text").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_pager_that_fails_to_run_is_reported_so_the_document_is_not_lost() {
         // `PAGER=false` starts fine and exits 1 without showing anything.
@@ -536,7 +534,6 @@ mod tests {
         assert!(error.contains("status 1"), "{error}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_pager_the_user_quit_early_is_normal_completion() {
         // `head -1` takes one line and exits 0 while the writer still has
@@ -549,7 +546,6 @@ mod tests {
         assert!(run(&pager, &"line\n".repeat(100_000)).is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_signalled_pager_is_reported_rather_than_read_as_success() {
         let pager = Pager {

@@ -139,7 +139,6 @@ fn zsh_registers_the_generated_completion() {
 /// what stand between a quoting bug in generated code and a completion
 /// script that breaks the user's shell.
 #[test]
-#[cfg(unix)]
 fn at_least_one_posix_shell_checked_the_scripts() {
     let usable: Vec<_> = ["bash", "zsh"]
         .into_iter()

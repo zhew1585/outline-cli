@@ -130,10 +130,8 @@ fn a_store_leaves_no_temporary_file_behind() {
     assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
 }
 
-/// Replacing an existing cache must work on every platform. This is a
-/// Windows regression test in particular: `std::fs::rename` there refuses
-/// to replace an existing target, so a plain rename made every sync after
-/// the first one fail. The CI matrix runs this on windows-latest.
+/// Replacing an existing cache must work: a write that refused to replace
+/// its target would make every sync after the first one fail.
 #[test]
 fn a_store_replaces_an_existing_cache() {
     let (_dir, file) = temp_cache();
@@ -159,7 +157,6 @@ fn a_store_replaces_an_existing_cache() {
 /// A cache file left behind by something else must not lend its
 /// permissions to the new one: the store creates a fresh file and moves it
 /// over the old path, so the result is 0600 no matter what was there.
-#[cfg(unix)]
 #[test]
 fn a_store_does_not_inherit_a_loose_permission_mode() {
     use std::os::unix::fs::PermissionsExt;
@@ -174,7 +171,6 @@ fn a_store_does_not_inherit_a_loose_permission_mode() {
 
 /// A symlink where the cache should be is replaced, not followed: the
 /// store must never write through it into a file elsewhere.
-#[cfg(unix)]
 #[test]
 fn a_store_never_writes_through_a_symlink() {
     let dir = TempDir::new().unwrap();
@@ -259,7 +255,6 @@ fn a_store_creates_missing_directories() {
     assert!(cache::load_at(&file).expect("loads").is_some());
 }
 
-#[cfg(unix)]
 #[test]
 fn the_cache_file_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;

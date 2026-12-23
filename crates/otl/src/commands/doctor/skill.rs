@@ -353,7 +353,6 @@ mod tests {
 
     /// A path that cannot hold a copy is a warning too, and it must not be
     /// told to reinstall: the install refuses that path on purpose.
-    #[cfg(unix)]
     #[test]
     fn an_unusable_path_warns_and_does_not_prescribe_reinstalling() {
         let dir = tempfile::tempdir().unwrap();

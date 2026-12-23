@@ -143,12 +143,9 @@ fn compile_against_otl(source: &str) -> Option<String> {
 
     // `--emit=metadata`: the question is whether this TYPE-CHECKS, and a
     // privacy violation is a compile error, so linking answers nothing.
-    // Emitting a binary made the probe depend on the link environment and it
-    // failed on Windows (`LNK1181: cannot open input file
-    // 'windows.0.52.0.lib'` - windows-sys import libraries sit behind a
-    // native search path a hand-built rustc call does not reproduce),
-    // leaving the harness to report itself broken: inconclusive, not a
-    // verdict.
+    // Emitting a binary would make the probe depend on the link environment,
+    // and a link failure would leave the harness reporting itself broken:
+    // inconclusive, not a verdict.
     let result = std::process::Command::new(rustc)
         .arg(&src)
         .arg("--edition=2021")
@@ -393,8 +390,7 @@ fn combinations(candidates: &[Vec<String>]) -> Vec<Vec<String>> {
 fn compile_with(dir: &TempDir, externs: &[String]) -> Option<String> {
     let mut command =
         std::process::Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()));
-    // Metadata only, so both probes ask the compiler the same question. An
-    // rlib never reaches the linker, so this one was not broken on Windows.
+    // Metadata only, so both probes ask the compiler the same question.
     command
         .arg(dir.path().join("lib.rs"))
         .arg("--crate-type=lib")

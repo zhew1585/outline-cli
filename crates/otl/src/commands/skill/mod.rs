@@ -241,9 +241,10 @@ fn plan(target: &Target, force: bool) -> Plan {
 ///
 /// A temporary file in the destination directory plus `persist` rather than
 /// a truncate-and-write: an agent reading the file while it is rewritten
-/// must never see half a document, and `persist` replaces the destination
-/// on Windows too, which `std::fs::rename` does not.
+/// must never see half a document.
 fn write_document(target: &Target) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let dir = target.dir();
     // Re-checked here, not just in `inspect`: `create_dir_all` succeeds on a
     // link that points at a directory, and everything after it would then
@@ -276,11 +277,7 @@ fn write_document(target: &Target) -> std::io::Result<()> {
     // process than the shell that installed it, so it gets ordinary
     // document permissions rather than the 0600 a temporary file is made
     // with. Credentials are the file that stays owner-only.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644))?;
-    }
+    std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o644))?;
     file.persist(target.file()).map_err(|error| error.error)?;
     Ok(())
 }
@@ -450,7 +447,6 @@ mod tests {
 
     /// `--force` does not extend to a path that is not a regular file:
     /// writing through a symlink is a write to wherever it points.
-    #[cfg(unix)]
     #[test]
     fn a_symlink_is_refused_even_with_force() {
         let dir = tempfile::tempdir().unwrap();

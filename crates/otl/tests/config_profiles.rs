@@ -549,7 +549,7 @@ fn missing_api_key_is_reported_before_any_request() {
 #[test]
 fn default_config_path_is_absolute_and_platform_resolved() {
     // Resolved via `directories`, never by assuming a Unix layout: the test
-    // only asserts the shape, so it holds on macOS, Linux and Windows.
+    // only asserts the shape, so it holds on macOS and Linux.
     let path = otl::config::default_config_path().expect("no config directory on this platform");
     assert!(path.is_absolute(), "{}", path.display());
     assert_eq!(

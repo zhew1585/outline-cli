@@ -300,47 +300,9 @@ pub fn frontmatter_value(document: &str, key: &str) -> Option<String> {
 
 /// Whether this metadata describes a path that redirects elsewhere.
 ///
-/// `is_symlink()` alone is not the question on Windows: a directory
-/// JUNCTION reports as an ordinary directory there, so a junction planted
-/// at `<skills dir>/<skill>` would be followed by the write while a symlink
-/// would not. Both are reparse points, which is what the Windows branch
-/// looks at - the platform is answered explicitly rather than assumed to
-/// behave like Unix.
+/// On Unix a symlink is the only redirect a path can be.
 pub fn is_redirect(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_symlink() || is_reparse_point(meta)
-}
-
-/// Whether a path is a Windows reparse point that `is_symlink()` misses -
-/// a junction or a mount point.
-///
-/// Two functions rather than one with an inner `cfg` block: the branch has
-/// to be an expression on both platforms, and `scripts/win-check.sh`
-/// (the only gate that compiles the Windows branch at all) rejected the
-/// early-return form that made the Unix side read oddly.
-///
-/// What is NOT verified here, stated rather than left to be discovered:
-/// this branch is type-checked and linted for Windows and never RUN.
-/// Windows does not ship, no test plants a junction, and the behaviour rests on
-/// `symlink_metadata` surfacing the reparse attribute rather than resolving
-/// the junction - which is documented Windows behaviour, not something this
-/// repository has measured. The Unix half of [`is_redirect`] is covered by
-/// tests that plant a real symlink.
-#[cfg(windows)]
-fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt as _;
-
-    /// `FILE_ATTRIBUTE_REPARSE_POINT`, which covers junctions and mount
-    /// points as well as symlinks.
-    const REPARSE_POINT: u32 = 0x0400;
-
-    meta.file_attributes() & REPARSE_POINT != 0
-}
-
-/// On Unix a symlink is the only redirect a path can be, and
-/// [`is_redirect`] has already answered that.
-#[cfg(not(windows))]
-fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
-    false
+    meta.file_type().is_symlink()
 }
 
 /// Frontmatter delimiter line.
@@ -463,7 +425,6 @@ mod tests {
 
     /// A symlink at the document's path is reported as unusable rather than
     /// resolved: writing through it is how a link becomes a write anywhere.
-    #[cfg(unix)]
     #[test]
     fn a_symlink_is_never_treated_as_an_installed_copy() {
         let dir = tempfile::tempdir().unwrap();

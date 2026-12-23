@@ -20,7 +20,7 @@ use std::env;
 use super::release::{BindingChecked, TokenSource};
 use super::{
     api_key_var_suffix, non_blank, profile_api_key_suffix, AuthMethod, ConfigError, EnvLayer,
-    ENV_API_KEY, ENV_API_KEY_PREFIX, ENV_NAMES_ARE_CASE_INSENSITIVE,
+    ENV_API_KEY, ENV_API_KEY_PREFIX,
 };
 
 /// API keys from the environment: the global one and the per-profile ones.
@@ -44,7 +44,7 @@ impl EnvKeys {
     pub(super) fn from_process() -> Self {
         let per_profile = env::vars()
             .filter_map(|(name, value)| {
-                let suffix = profile_api_key_suffix(&name, ENV_NAMES_ARE_CASE_INSENSITIVE)?;
+                let suffix = profile_api_key_suffix(&name)?;
                 let value = non_blank(Some(&value))?;
                 Some((suffix, value))
             })

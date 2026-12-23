@@ -159,8 +159,8 @@ Any write can be pinned with `--if-revision <n>` — the number `docs view --out
 Three layers, resolved **flag > environment > user config file, key by key**:
 
 ```toml
-# config.toml in your config directory (~/.config/outline-cli on Linux/macOS,
-# %APPDATA%\outline-cli\config on Windows). `otl --config FILE` overrides it.
+# config.toml in your config directory (~/.config/outline-cli on Linux/macOS).
+# `otl --config FILE` overrides it.
 default_profile = "work"
 
 [profiles.work]
@@ -225,7 +225,6 @@ The exit code is the fact that always is.
 ```sh
 cargo test                             # unit and integration tests
 cargo clippy --all-targets --all-features
-scripts/win-check.sh                   # cross-compile lint: catches cfg-only dead code on Windows
 ```
 
 ## License

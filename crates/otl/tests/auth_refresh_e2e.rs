@@ -106,7 +106,6 @@ async fn concurrent_processes_refresh_exactly_once() {
     drop(server);
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn losing_rotated_tokens_is_reported_instead_of_being_swallowed() {
     use std::os::unix::fs::PermissionsExt;

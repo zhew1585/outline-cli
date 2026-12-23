@@ -207,11 +207,9 @@ fi
 # changes its size - and cargo would rebuild from scratch when `dist build`
 # runs afterwards in the same job instead of reusing this compilation.
 #
-# Keep in sync with dist's defaults: `msvc-crt-static` defaults to true, and
-# musl always gets crt-static + link-self-contained. If dist-workspace.toml
-# ever sets `msvc-crt-static = false`, drop the msvc arm here too.
+# Keep in sync with dist's defaults: musl always gets crt-static +
+# link-self-contained.
 case "${EFFECTIVE_TARGET}" in
-    *-msvc) DIST_RUSTFLAGS=" -Ctarget-feature=+crt-static" ;;
     *-musl) DIST_RUSTFLAGS=" -Ctarget-feature=+crt-static -Clink-self-contained=yes" ;;
     *) DIST_RUSTFLAGS="" ;;
 esac
@@ -225,18 +223,9 @@ if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     RUSTFLAGS="${RUSTFLAGS:-}${DIST_RUSTFLAGS}" cargo build "${build_args[@]}"
 fi
 
-# Windows is a first-class platform: the artifact is otl.exe there, and this
-# script runs on windows runners under Git Bash. Probe both names rather
-# than assuming a Unix binary.
-BIN=""
-for candidate in "${OUT_DIR}/${BIN_NAME}" "${OUT_DIR}/${BIN_NAME}.exe"; do
-    if [[ -f "${candidate}" ]]; then
-        BIN="${candidate}"
-        break
-    fi
-done
-if [[ -z "${BIN}" ]]; then
-    echo "error: no ${BIN_NAME} binary in ${OUT_DIR} (looked for ${BIN_NAME} and ${BIN_NAME}.exe)" >&2
+BIN="${OUT_DIR}/${BIN_NAME}"
+if [[ ! -f "${BIN}" ]]; then
+    echo "error: no ${BIN_NAME} binary in ${OUT_DIR}" >&2
     exit 1
 fi
 

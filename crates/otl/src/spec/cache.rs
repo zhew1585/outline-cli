@@ -66,8 +66,7 @@ pub const CACHE_DIR_ENV: &str = "OTL_CACHE_DIR";
 
 /// Application name used to derive the per-platform cache directory:
 /// `~/.cache/outline-cli` (Linux, honouring `XDG_CACHE_HOME`),
-/// `~/Library/Caches/outline-cli` (macOS),
-/// `%LOCALAPPDATA%\outline-cli\cache` (Windows).
+/// `~/Library/Caches/outline-cli` (macOS).
 const APPLICATION: &str = "outline-cli";
 
 /// File name of the cache inside the cache directory.
@@ -264,7 +263,7 @@ pub fn dir() -> Result<PathBuf, CacheError> {
         }
     }
     // `directories` owns every platform difference here; never hand-build
-    // a path from `$HOME` (Windows has no such convention).
+    // a path from `$HOME` (macOS keeps caches in `~/Library/Caches`).
     ProjectDirs::from("", "", APPLICATION)
         .map(|dirs| dirs.cache_dir().to_path_buf())
         .ok_or(CacheError::NoCacheDir)
@@ -523,9 +522,7 @@ pub fn store(ops: &[OpSpec], meta: &CacheMeta) -> Result<PathBuf, CacheError> {
 ///   onto any file the user can write; as an existing mode-0666 file it
 ///   would keep its permissions, because an open that does not CREATE the
 ///   file cannot set its mode. Exclusive creation fails instead.
-/// - `tempfile` also creates it 0600 on Unix, and its `persist` uses
-///   `MOVEFILE_REPLACE_EXISTING` on Windows, where `fs::rename` refuses to
-///   replace an existing target - so a second sync works there.
+/// - `tempfile` also creates it 0600.
 /// - if anything fails, the `NamedTempFile` guard removes the file on
 ///   drop; nothing is left behind and the previous cache is untouched.
 pub fn store_at(file: &Path, ops: &[OpSpec], meta: &CacheMeta) -> Result<(), CacheError> {
