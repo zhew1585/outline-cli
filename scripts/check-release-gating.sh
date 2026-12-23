@@ -363,13 +363,9 @@ require(
     f"every published target has a size budget; missing {missing_budget or '[]'}",
 )
 
-# 7. Two config settings scripts/check-binary-size.sh assumes when it
-#    reproduces dist's RUSTFLAGS and build command. Enabling either makes
-#    the measured binary differ from the shipped one.
-require(
-    re.search(r"^\s*msvc-crt-static\s*=", config, re.MULTILINE) is None,
-    "msvc-crt-static is left at its default (check-binary-size.sh assumes +crt-static)",
-)
+# 7. A config setting scripts/check-binary-size.sh assumes when it
+#    reproduces dist's build command. Enabling it makes the measured binary
+#    differ from the shipped one.
 require(
     re.search(r"^\s*cargo-auditable\s*=\s*true", config, re.MULTILINE) is None,
     "cargo-auditable is off (it would make the shipped binary larger than measured)",

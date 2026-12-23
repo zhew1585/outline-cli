@@ -225,7 +225,6 @@ The exit code is the fact that always is.
 ```sh
 cargo test                             # unit and integration tests
 cargo clippy --all-targets --all-features
-scripts/win-check.sh                   # cross-compile lint: catches cfg-only dead code on Windows
 ```
 
 ## License

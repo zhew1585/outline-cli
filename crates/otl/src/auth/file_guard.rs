@@ -253,8 +253,7 @@ pub fn directory_mode(_dir: &Path) -> Option<String> {
 /// bits and symlinks, and Windows has neither to assert on. Gated on the
 /// MODULE rather than on each item, because a `#[cfg(unix)]` test beside a
 /// plain `use super::*` leaves that import unused on Windows - which
-/// `clippy -- -D warnings` fails on there and nowhere else. That is the
-/// mistake `scripts/win-check.sh` exists to catch, and it caught this one.
+/// `clippy -- -D warnings` fails on there and nowhere else.
 #[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

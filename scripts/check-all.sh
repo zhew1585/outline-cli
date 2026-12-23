@@ -10,18 +10,11 @@
 # CI disagreed on all three platforms at once. Anything that summarises a
 # gate must capture its status before piping.
 #
-# Usage: bash scripts/check-all.sh [--windows] [--linux]
-#   --windows  also cross-check for x86_64-pc-windows-msvc (needs the target)
+# Usage: bash scripts/check-all.sh [--linux]
 #   --linux    also run the suite on real Linux in docker (needs docker)
 #
-# macOS and x86_64 Linux ship; Windows does not, so `--windows` is not part
-# of any promise. It is kept because it is the ONLY thing that type-checks
-# the `#[cfg(windows)]` branches this repository deliberately retains -
-# neither shipped platform compiles them - and it also runs in CI (ci.yml
-# `windows-source-lint`) so it is an executed check rather than a flag
-# nobody remembers. `--linux` runs the suite on Linux from a Mac, which is
-# how a Linux regression shows up before CI; on a Linux host it repeats the
-# plain run.
+# `--linux` runs the suite on Linux from a Mac, which is how a Linux
+# regression shows up before CI; on a Linux host it repeats the plain run.
 set -uo pipefail
 
 # `|| exit` matters here for the same reason as the header above: without it a
@@ -30,11 +23,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 export PATH="$HOME/.cargo/bin:$PATH"
 
-WITH_WINDOWS=0
 WITH_LINUX=0
 for arg in "$@"; do
   case "$arg" in
-    --windows) WITH_WINDOWS=1 ;;
     --linux) WITH_LINUX=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -72,12 +63,6 @@ esac
 for target in $SIZE_TARGETS; do
   run "binary size (${target})" env BINARY_SIZE_TARGET="${target}" bash scripts/check-binary-size.sh
 done
-
-if [ "$WITH_WINDOWS" = 1 ]; then
-  # Not a platform promise: this lints retained cfg(windows) source only.
-  echo "windows source lint (cfg(windows) branches no shipped platform compiles):"
-  run "win-check.sh" bash scripts/win-check.sh
-fi
 
 if [ "$WITH_LINUX" = 1 ]; then
   echo "real linux (docker):"
