@@ -1,17 +1,9 @@
 //! What a configuration diagnostic may contain.
 //!
-//! Two rules, tested from every direction the reviews have found:
-//!
-//! - **no value from the config file is ever echoed**, because a user who
-//!   wrongly puts a credential there must not see it again in a message, a
-//!   log or a Debug rendering;
-//! - **every name, path and free-form field is sanitized and bounded**,
-//!   because a TOML quoted key and a `--config` argument can both carry
-//!   control, bidi and zero-width characters into a terminal.
-//!
-//! `Debug` is held to the stricter standard than `Display`: `Display` has to
-//! name the profile the user must fix, while `Debug` lands in logs, panic
-//! messages and error chains, where nothing needs naming.
+//! - No value from the config file is ever echoed, in `Display` or `Debug`.
+//! - Every name, path and free-form field is sanitized and bounded: a TOML
+//!   quoted key and a `--config` argument can both carry control, bidi and
+//!   zero-width characters into a terminal.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -30,8 +22,8 @@ fn config_file(body: &str) -> (TempDir, PathBuf) {
     (dir, path)
 }
 
-/// Overrides naming an explicit config file, so the default location (the
-/// user's real config) is never consulted.
+/// Overrides naming an explicit config file, so the user's real config is
+/// never consulted.
 fn overrides_for(path: &Path) -> Overrides {
     Overrides {
         config_path: Some(path.to_path_buf()),
@@ -45,18 +37,14 @@ fn settings(overrides: &Overrides, env: &EnvLayer) -> Result<Settings, ConfigErr
     resolve_settings(overrides, env, &loaded)
 }
 
-/// Release a credential the way the binary does: through the shared gate,
-/// never by calling a `TokenSource` directly (which the type system forbids).
+/// Release a credential through the shared gate, as the binary does.
 fn release(env: &EnvLayer, resolved: &Settings) -> Result<String, ConfigError> {
     release_token(&otl::config::EnvApiKey(env), resolved)
 }
 
 /// Every way a value in the config file can make parsing fail, each with the
-/// same recognizable secret as that value.
-///
-/// `toml`'s own message text interpolates the offending value for several of
-/// these (unknown enum variant, string-vs-map type mismatch, unknown bare
-/// key), which is why no parser-produced text may reach the output.
+/// same recognizable secret as that value. `toml`'s own messages interpolate
+/// the offending value for several of these.
 const VALUE_LEAK_CASES: &[&str] = &[
     "[profiles.work]\nauth = \"LEAK-SECRET-VALUE\"\n",
     "[profiles.work]\nauth = \"\"\"LEAK-SECRET-VALUE\"\"\"\n",
@@ -89,8 +77,7 @@ url = "https://personal.example.com"
 
 #[test]
 fn display_is_bounded_and_inert_for_any_construction_of_a_public_variant() {
-    // The variants are public, so their string fields are not guaranteed to
-    // be anything. Display must stay bounded and inert regardless.
+    // The variants are public, so their fields can hold anything.
     let hostile = format!(
         "{}\u{1b}[31m\u{202e}\n{}",
         "z".repeat(5_000),
@@ -171,8 +158,6 @@ fn control_characters_in_profile_names_never_reach_a_diagnostic() {
         ("unsupported auth", unsupported),
     ] {
         assert!(!text.contains('\u{1b}'), "{label} carries ESC: {text:?}");
-        // The name's own newline is gone, so its payload can never start a
-        // line: a forged diagnostic must not be able to impersonate one.
         assert!(
             text.lines()
                 .all(|line| !line.trim_start().starts_with("error:")),
@@ -210,9 +195,7 @@ fn sanitize_path_replaces_control_characters_and_caps_length() {
 
 #[test]
 fn bidi_and_invisible_characters_are_scrubbed_from_names_and_paths() {
-    // U+202E is not `char::is_control()`, but it reverses the visual order of
-    // everything after it - enough to make a path or a reason read as
-    // something else - and a truncated string can leave the state open.
+    // These are not `char::is_control()` but still change how text reads.
     for hostile in [
         "safe\u{202e}txt",
         "a\u{200f}b",
@@ -307,7 +290,6 @@ fn no_config_file_value_is_ever_echoed_into_a_diagnostic() {
                 "value echoed for {body:?}: {rendered}"
             );
         }
-        // Still actionable: the failure is located.
         assert!(
             error.to_string().contains("line "),
             "no location for {body:?}: {error}"
@@ -317,8 +299,6 @@ fn no_config_file_value_is_ever_echoed_into_a_diagnostic() {
 
 #[test]
 fn a_parse_diagnostic_never_carries_control_characters() {
-    // A quoted key can hold ESC; nothing derived from the file may reach
-    // stderr raw.
     let (_dir, path) = config_file("[profiles.\"a\\u001b[31mb\"]\nbad = 1\n");
     let error = otl::config::load_file(&overrides_for(&path), &EnvLayer::default()).unwrap_err();
     let message = error.to_string();
@@ -327,9 +307,7 @@ fn a_parse_diagnostic_never_carries_control_characters() {
 
 #[test]
 fn a_syntax_error_next_to_a_secret_does_not_echo_the_secret() {
-    // An unterminated string is reported by location and kind only: the
-    // config file is the wrong place for a secret, but a user who put one
-    // there must not see it again in an error message, its Debug, or logs.
+    // An unterminated string is reported by location and kind only.
     let (_dir, path) = config_file("[profiles.work]\napi_key = \"unterminated-secret\n");
     let error = otl::config::load_file(&overrides_for(&path), &EnvLayer::default()).unwrap_err();
     for rendered in [error.to_string(), format!("{error:?}")] {
@@ -366,8 +344,7 @@ fn a_credential_in_the_config_file_is_refused_and_never_echoed() {
 
 #[test]
 fn an_overlong_profile_name_has_no_variable_and_makes_no_overlong_diagnostic() {
-    // Long enough to blow the 64-character variable-name bound, but within
-    // the config file's own size cap (which independently bounds the file).
+    // Over the 64-character variable-name bound, under the file size cap.
     let long = "x".repeat(5_000);
     assert_eq!(
         otl::config::api_key_var(&long),
@@ -398,8 +375,7 @@ fn an_overlong_profile_name_has_no_variable_and_makes_no_overlong_diagnostic() {
 
 #[test]
 fn a_missing_profile_key_diagnostic_stays_bounded() {
-    // The variable name appears twice in this message, so its length has to
-    // be bounded at derivation rather than truncated on the way out.
+    // The variable name appears twice in this message.
     let profile = "p".repeat(64);
     let (_dir, path) = config_file(&format!(
         "[profiles.{profile}]\nurl = \"https://x.example.com\"\n"
@@ -418,12 +394,8 @@ fn a_missing_profile_key_diagnostic_stays_bounded() {
 }
 
 // ---------------------------------------------------------------------------
-// Recovery advice names an action the user can actually take.
-//
-// A profile can be selected three ways, and only one of them is undone by
-// "drop --profile". Telling a user with `default_profile` in their config
-// file to drop a flag they never typed is the one path where a working
-// env-only setup breaks and the instruction it gets is unavailable.
+// Recovery advice names the layer that selected the profile: only the flag
+// is undone by "drop --profile".
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -447,7 +419,7 @@ fn the_conflicting_url_error_names_the_layer_that_selected_the_profile() {
     assert!(message.contains("unset OUTLINE_PROFILE"), "{message}");
     assert!(!message.contains("drop --profile"), "{message}");
 
-    // Selected by the flag: now the original advice is the right one.
+    // Selected by the flag.
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("work".to_string());
     let message = release(&env, &settings(&overrides, &env).unwrap())
@@ -466,8 +438,7 @@ fn the_missing_profile_key_error_names_the_layer_that_selected_the_profile() {
         .unwrap_err()
         .to_string();
     assert!(message.contains("OUTLINE_API_KEY_WORK"), "{message}");
-    // The global key is set, so the message explains why it is not used -
-    // and how to use it, which is not "drop --profile" here.
+    // The global key is set, so the message explains how to use it instead.
     assert!(message.contains("remove `default_profile`"), "{message}");
     assert!(!message.contains("Drop --profile"), "{message}");
 

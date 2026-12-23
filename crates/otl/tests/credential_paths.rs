@@ -1,47 +1,20 @@
 //! Guard: how many ways there are to obtain a credential, and where they are.
 //!
-//! "A credential must not cross instances" is enforced on four paths: the
-//! read path, the write path, `otl auth logout`'s revocation anchor, and
-//! `otl auth info`'s live identity check. Each rule is stated once and
-//! shared, so no path resolves on its own.
-//!
-//! This file answers the question - *what else can obtain a credential
-//! without going through the gate?* - as a test rather than as an
-//! assurance. There are THREE credential classes, they have
-//! different correct anchors, and each has exactly one entrance:
+//! There are three credential classes, each with its own anchor and exactly
+//! one entrance:
 //!
 //! | class | what it authenticates | entrance | anchor |
 //! |---|---|---|---|
 //! | fixed API key | `Authorization` on the request channel | `config::Config::release` | the resolved profile/URL binding |
 //! | OAuth session | `Authorization` on the request channel | `CredentialProvider::for_session` | `check_binding`, plus the session's own recorded origin |
-//! | OAuth endpoint secrets (refresh token, client secret, registration access token) | token / registration / revocation endpoints | `auth::endpoint`'s single `.send()` | each credential's OWN recorded origin |
+//! | OAuth endpoint secrets (refresh token, client secret, registration access token) | token / registration / revocation endpoints | `auth::endpoint`'s single `.send()` | each credential's own recorded origin |
 //!
-//! # Why not one entrance for all three
+//! The third class anchors on recorded origins because `otl auth logout` must
+//! work when `OUTLINE_URL` is wrong or missing. `no_phone_home.rs` pins its
+//! single `.send()`.
 //!
-//! Because the third class must work when there is no configuration at all.
-//! `otl auth logout` has to be able to revoke a token and delete a dynamic
-//! registration on a machine whose `OUTLINE_URL` is wrong, missing, or points
-//! somewhere new - that is precisely when a user reaches for it - so its
-//! anchor is the origin each credential recorded for itself, not the resolved
-//! instance. Routing it through `Config::release` would demand a usable
-//! instance in order to clean up after an unusable one. And the second class
-//! cannot be a `Config` either: a `Config` holds one fixed string, while a
-//! session rotates on every refresh and needs a lock to do it.
-//!
-//! So the invariant is not "one entrance", it is "one entrance PER CLASS,
-//! and no path that skips its class's entrance". The rules below pin that,
-//! and `no_phone_home.rs` pins the third class's single `.send()`.
-//!
-//! # What this is, and what it is not
-//!
-//! A source scan, like `no_phone_home.rs` and `startup_guard.rs`. It does
-//! not parse Rust, so a renamed import or a value passed through a helper
-//! would pass it. What it guarantees is that the shapes this codebase uses
-//! cannot be added silently: a second call to the gate, a second provider
-//! constructor, a second place that builds an authenticated channel, or the
-//! environment variable being named anywhere under `auth` all fail here, and
-//! failing here means editing this file - which is the review it stands in
-//! for.
+//! A source scan, like `no_phone_home.rs` and `startup_guard.rs`: it does not
+//! parse Rust, so a renamed import or a helper would slip past it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -115,11 +88,8 @@ const CONFINED: &[Confined] = &[
         why: "which store supplies a fixed key is decided once, next to the \
               release that acts on the decision",
     },
-    // `auth` reading this variable at all is the bug:
-    // config scopes an environment key to the selected profile
-    // (`OUTLINE_API_KEY_<PROFILE>`) and refuses to fall back to the global
-    // one, and a module that names the global variable is a module that can
-    // fall back.
+    // A module that names the global variable can fall back to it, which
+    // config's profile scoping forbids.
     Confined {
         needle: "ENV_API_KEY",
         allowed: &[
@@ -132,9 +102,7 @@ const CONFINED: &[Confined] = &[
             "crates/otl/src/errors.rs",
             // The "no credentials" message, which lists all three ways in.
             "crates/otl/src/auth/mod.rs",
-            // A hygiene observation for `auth info`: PRESENCE only, never the
-            // value, and never used to decide anything. Documented as such at
-            // the call site.
+            // Presence only, for `auth info`'s hygiene report.
             "crates/otl/src/auth/report.rs",
         ],
         why: "the environment is config's store, reachable only through the \
@@ -156,9 +124,7 @@ const CONFINED: &[Confined] = &[
             "crates/otl/src/auth/source.rs",
             // `resolve_credential`, the single credential path.
             "crates/otl/src/auth/mod.rs",
-            // The identity call that labels a session `auth login` just
-            // wrote. Deliberately session-only: a stored or exported key
-            // would answer as a different principal.
+            // Labels the session `auth login` just wrote; session-only.
             "crates/otl/src/auth/login.rs",
         ],
         why: "the only constructor of the renewing provider, and the only \
@@ -186,12 +152,8 @@ const CONFINED: &[Confined] = &[
     },
 ];
 
-/// Lines of `source` that USE `needle`, with 1-based line numbers.
-///
-/// Comment lines are skipped: a mention in prose is not a call, and a guard
-/// that forbids explaining itself makes the code less reviewable, which is
-/// the opposite of the point. A trailing comment on a real line still leaves
-/// the code before it, so it is still matched.
+/// Lines of `source` that use `needle`, with 1-based line numbers. Comment
+/// lines are skipped.
 fn uses(source: &str, needle: &str) -> Vec<usize> {
     source
         .lines()
@@ -227,9 +189,7 @@ fn every_way_to_obtain_a_credential_is_where_it_is_declared_to_be() {
 
 #[test]
 fn no_rule_passes_by_looking_at_nothing() {
-    // A rename would make a rule vacuous: it would stop matching anything
-    // and keep reporting green. Every needle above must still be present
-    // somewhere, and in at least one of its allowlisted files.
+    // A rename would make a rule vacuous.
     let sources = runtime_sources();
     for rule in CONFINED {
         let hits: Vec<&String> = sources
@@ -254,8 +214,6 @@ fn no_rule_passes_by_looking_at_nothing() {
 
 #[test]
 fn every_allowlisted_file_exists() {
-    // A path typo would silently exempt nothing and forbid everything, or -
-    // worse, if the real file were renamed - forbid nothing.
     for rule in CONFINED {
         for file in rule.allowed {
             assert!(
@@ -269,23 +227,17 @@ fn every_allowlisted_file_exists() {
 
 #[test]
 fn no_module_under_auth_reads_the_process_environment_for_a_credential() {
-    // The narrower form of the ENV_API_KEY rule, and the one that survives a
-    // rename: `auth` may read the environment for things that are not
-    // credentials (where the config directory is, whether a warning is
-    // silenced), and for nothing else. Registered per file with the variable
-    // it reads, so a new read has to say which variable it wants.
+    // The ENV_API_KEY rule in a form that survives a rename: every
+    // environment read under `auth` is registered with its variable.
     const ALLOWED_READS: &[(&str, &str)] = &[
-        // `OUTLINE_CONFIG_DIR`: where the credential file lives. Not a
-        // credential.
+        // `OUTLINE_CONFIG_DIR`.
         ("crates/otl/src/auth/paths.rs", "env::var(name)"),
-        // `OUTLINE_NO_KEY_WARNING`: whether to print a warning. Not a
-        // credential.
+        // `OUTLINE_NO_KEY_WARNING`.
         (
             "crates/otl/src/auth/selection.rs",
             "env::var(ENV_NO_KEY_WARNING)",
         ),
-        // Presence of a plaintext key in the environment, for the hygiene
-        // report. The VALUE is never read and never decides anything.
+        // Presence only, for the hygiene report.
         (
             "crates/otl/src/auth/report.rs",
             "std::env::var(crate::config::ENV_API_KEY)",

@@ -1,10 +1,8 @@
 //! User config file, named profiles, and the strict
 //! flag > env > config-file precedence (applied per key, not per layer).
 //!
-//! Every case here builds its layers as DATA (`Overrides` + `EnvLayer`) and
-//! points the config path at a `tempfile` directory: the tests never read or
-//! write the real user config file, and never mutate the process
-//! environment (which would need `unsafe` and race across test threads).
+//! Layers are built as data (`Overrides` + `EnvLayer`) against a temp config
+//! path: no test touches the real user config or the process environment.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -24,8 +22,8 @@ fn config_file(body: &str) -> (TempDir, PathBuf) {
     (dir, path)
 }
 
-/// Overrides naming an explicit config file, so the default location (the
-/// user's real config) is never consulted.
+/// Overrides naming an explicit config file, so the user's real config is
+/// never consulted.
 fn overrides_for(path: &Path) -> Overrides {
     Overrides {
         config_path: Some(path.to_path_buf()),
@@ -33,16 +31,14 @@ fn overrides_for(path: &Path) -> Overrides {
     }
 }
 
-/// Resolve a `Settings` without a config file, the only way one can be
-/// obtained: the type has no public constructor, precisely so that the
-/// credential gate cannot be handed a hand-built `UrlSource`.
+/// Resolve a `Settings` without a config file (the type has no public
+/// constructor).
 fn settings_from_env(dir: &TempDir, env: &EnvLayer) -> Settings {
     let loaded = otl::config::load_from(&absent_default_source(dir)).unwrap();
     resolve_settings(&Overrides::default(), env, &loaded).unwrap()
 }
 
-/// Release a credential the way the binary does: through the shared gate,
-/// never by calling a `TokenSource` directly (which the type system forbids).
+/// Release a credential through the shared gate, as the binary does.
 fn release(env: &EnvLayer, resolved: &Settings) -> Result<String, ConfigError> {
     release_token(&otl::config::EnvApiKey(env), resolved)
 }
@@ -107,8 +103,7 @@ fn profile_flag_beats_profile_env_var() {
 
 #[test]
 fn url_precedence_is_flag_then_env_then_file() {
-    // With NO profile in effect the URL layers are flag > env, and the file
-    // has nothing to contribute (only profiles carry URLs).
+    // With no profile in effect the file has no URL to contribute.
     let dir = tempfile::tempdir().unwrap();
     let loaded = otl::config::load_from(&absent_default_source(&dir)).unwrap();
     let env = EnvLayer::default().with_url("https://env.example.com");
@@ -122,9 +117,8 @@ fn url_precedence_is_flag_then_env_then_file() {
     let flag_wins = resolve_settings(&overrides, &env, &loaded).unwrap();
     assert_eq!(flag_wins.base_url(), "https://flag.example.com");
 
-    // With a profile in effect the file supplies the URL, and the flag still
-    // outranks it. `OUTLINE_URL` is not a layer here at all - see
-    // `an_env_url_pointing_away_from_the_profile_is_refused`.
+    // With a profile in effect the file supplies the URL and the flag
+    // outranks it.
     let (_dir, path) = config_file(TWO_PROFILES);
     let file_only = settings(&overrides_for(&path), &EnvLayer::default()).unwrap();
     assert_eq!(file_only.base_url(), "https://personal.example.com");
@@ -136,10 +130,7 @@ fn url_precedence_is_flag_then_env_then_file() {
 
 #[test]
 fn precedence_is_applied_per_key_not_per_layer() {
-    // Three layers contribute three different keys in one resolution: the
-    // profile comes from the env, the URL from the flag, and the auth method
-    // from the config file. A layer that wins one key must not discard the
-    // others.
+    // Profile from env, URL from flag, auth from file, in one resolution.
     let (_dir, path) = config_file(
         r#"
         default_profile = "personal"
@@ -167,11 +158,8 @@ fn precedence_is_applied_per_key_not_per_layer() {
 
 #[test]
 fn an_env_url_resolves_by_precedence_then_the_gate_refuses_the_credential() {
-    // OUTLINE_URL stays a normal env layer for the URL, so resolution
-    // honours flag > env > file. Whether that origin may receive THIS
-    // profile's credential is a separate question, asked once at
-    // the credential-release boundary - which refuses, because a credential
-    // sent to the wrong server cannot be recalled.
+    // Resolution honours flag > env > file; whether that origin may receive
+    // this profile's credential is decided separately at release.
     let (_dir, path) = config_file(TWO_PROFILES);
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("work".to_string());
@@ -179,13 +167,11 @@ fn an_env_url_resolves_by_precedence_then_the_gate_refuses_the_credential() {
         .with_url("https://elsewhere.example.com")
         .with_profile_api_key("work", "key-for-work");
 
-    // Resolution: the env layer wins the URL, as the AC requires.
     let resolved = settings(&overrides, &env).unwrap();
     assert_eq!(resolved.base_url(), "https://elsewhere.example.com");
     assert_eq!(resolved.url_source(), UrlSource::Env);
     assert_eq!(resolved.profile_url(), Some("https://work.example.com"));
 
-    // Release: refused, so no credential exists to send.
     let error = release(&env, &resolved).unwrap_err();
     assert!(
         matches!(error, ConfigError::ConflictingUrl { .. }),
@@ -213,9 +199,7 @@ fn an_env_url_matching_the_profile_origin_releases_the_credential() {
 
 #[test]
 fn origin_equivalence_is_normalized_not_a_string_comparison() {
-    // The request channel tolerates and normalizes a trailing slash, host
-    // casing and a default port, so none of them may look like a different
-    // instance to the gate.
+    // The request channel normalizes these, so the gate must too.
     for (declared, from_env, bound) in [
         ("http://127.0.0.1:9", "http://127.0.0.1:9/", true),
         ("http://127.0.0.1:9/", "http://127.0.0.1:9", true),
@@ -266,8 +250,6 @@ fn origin_equivalence_is_normalized_not_a_string_comparison() {
 
 #[test]
 fn a_profile_that_declares_no_url_cannot_bind_an_env_url() {
-    // The env URL is still the resolution result (AC2), but there is nothing
-    // to bind the profile's credential to, so it is not released.
     let (_dir, path) = config_file("[profiles.work]\nauth = \"api-key\"\n");
     let mut overrides = overrides_for(&path);
     overrides.profile = Some("work".to_string());
@@ -324,8 +306,7 @@ fn the_env_url_is_still_the_source_when_no_profile_is_in_effect() {
 }
 
 /// A default (non-explicit) config location pointing at a file that does
-/// not exist - the shape of a fresh machine, without reading the developer's
-/// real config file.
+/// not exist, as on a fresh machine.
 fn absent_default_source(dir: &TempDir) -> ConfigSource {
     ConfigSource {
         path: Some(dir.path().join("config.toml")),
@@ -335,8 +316,6 @@ fn absent_default_source(dir: &TempDir) -> ConfigSource {
 
 #[test]
 fn pure_env_path_works_with_no_config_file_at_all() {
-    // A fresh machine has no config file; the env-only path must
-    // keep working unchanged.
     let dir = tempfile::tempdir().unwrap();
     let env = EnvLayer::default()
         .with_url("https://env.example.com")
@@ -359,7 +338,7 @@ fn missing_config_file_at_the_default_location_is_not_an_error() {
 #[test]
 fn a_platform_without_a_config_directory_still_resolves_from_env() {
     // `directories` can fail to find a home directory (some CI sandboxes,
-    // service accounts). That must degrade to the env-only path, not fail.
+    // service accounts).
     let loaded = otl::config::load_from(&ConfigSource {
         path: None,
         explicit: false,
@@ -392,8 +371,6 @@ fn locate_prefers_the_flag_then_the_env_var_then_the_default() {
 
 #[test]
 fn an_empty_config_override_disables_the_config_file() {
-    // The documented way for a script or a test to pin itself to env vars
-    // alone, whatever the invoking user has in their config directory.
     let env = EnvLayer::default().with_config_path(PathBuf::new());
     let located = otl::config::locate(&Overrides::default(), &env);
     assert_eq!(located.path, None);
@@ -425,8 +402,7 @@ fn unknown_profile_is_a_readable_error_listing_the_known_ones() {
     assert!(message.contains("work"), "{message}");
     assert!(message.contains("personal"), "{message}");
     assert!(message.contains("config.toml"), "{message}");
-    // The name the user typed is echoed; the config file's own
-    // `default_profile` value is not (it is file content).
+    // The typed name is echoed; the file's `default_profile` value is not.
     let (_dir2, path2) = config_file("default_profile = \"LEAK-DEFAULT\"\n");
     let error = settings(&overrides_for(&path2), &EnvLayer::default()).unwrap_err();
     let message = error.to_string();
@@ -473,8 +449,7 @@ fn unknown_config_key_is_rejected_rather_than_ignored() {
     let error = otl::config::load_file(&overrides_for(&path), &EnvLayer::default()).unwrap_err();
     let message = error.to_string();
     assert!(matches!(error, ConfigError::MalformedConfigFile { .. }));
-    // The offending key is located by LINE and the whole schema is restated,
-    // rather than quoting text from the file (see the no-echo test below).
+    // Located by line with the schema restated, never quoting the file.
     assert!(message.contains("line 2"), "{message}");
     assert!(message.contains("unknown key"), "{message}");
     assert!(message.contains("default_profile"), "{message}");
@@ -490,8 +465,7 @@ fn a_profile_without_a_url_and_no_override_is_a_readable_error() {
     let message = error.to_string();
     assert!(matches!(error, ConfigError::MissingUrl { .. }));
     assert!(message.contains("work"), "{message}");
-    // It must not recommend a fix the credential gate then refuses:
-    // setting OUTLINE_URL would resolve, and then fail to bind.
+    // OUTLINE_URL would resolve, then fail to bind at the credential gate.
     assert!(
         !message.contains("OUTLINE_URL"),
         "recommends a fix that cannot work: {message}"
@@ -502,7 +476,6 @@ fn a_profile_without_a_url_and_no_override_is_a_readable_error() {
 
 #[test]
 fn missing_url_error_still_names_the_environment_variable() {
-    // The pure-env user gets the same actionable message.
     let error = ConfigError::MissingUrl { profile: None };
     assert!(error.to_string().contains("OUTLINE_URL"));
 }
@@ -548,8 +521,7 @@ fn missing_api_key_is_reported_before_any_request() {
 
 #[test]
 fn default_config_path_is_absolute_and_platform_resolved() {
-    // Resolved via `directories`, never by assuming a Unix layout: the test
-    // only asserts the shape, so it holds on macOS, Linux and Windows.
+    // Only the shape is asserted, so it holds on every platform.
     let path = otl::config::default_config_path().expect("no config directory on this platform");
     assert!(path.is_absolute(), "{}", path.display());
     assert_eq!(
@@ -558,8 +530,6 @@ fn default_config_path_is_absolute_and_platform_resolved() {
     );
     let dir = otl::config::config_dir().expect("no config directory");
     assert_eq!(path.parent(), Some(dir.as_path()));
-    // The credential file the auth layer owns lives beside it, never inside
-    // the config file itself.
     assert_ne!(otl::config::CREDENTIALS_FILE_NAME, "config.toml");
 }
 
@@ -590,14 +560,6 @@ fn blank_env_values_are_treated_as_unset() {
     assert_eq!(resolved.base_url(), "https://personal.example.com");
 }
 
-// ---------------------------------------------------------------------------
-// Credential hygiene of the resolved types' Debug output.
-//
-// These live here rather than in a `#[cfg(test)]` module inside `config.rs`
-// only to keep that file under the 800-line limit; they exercise the public
-// API exactly as before.
-// ---------------------------------------------------------------------------
-
 #[test]
 fn an_empty_config_file_yields_no_profiles() {
     let (_dir, path) = config_file("");
@@ -605,51 +567,6 @@ fn an_empty_config_file_yields_no_profiles() {
     assert!(loaded.file.profiles.is_empty());
     assert_eq!(loaded.file.default_profile, None);
 }
-
-// ---------------------------------------------------------------------------
-// Credentials are scoped to the instance they belong to.
-//
-// A profile names an instance, so a profile's request must carry THAT
-// instance's key. The global variable is for the no-profile case only, and
-// never falls through to a profile: falling through is how one workspace's
-// key reaches another workspace's server.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// No configuration type leaks a URL through Debug.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Names from the config file cannot inject into a terminal.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// No profile NAME reaches any Debug rendering.
-//
-// A name is config-file content just as much as a URL is: `default_profile =
-// "<secret>"` and `[profiles.<secret>]` are both values the user wrote. Debug
-// is the unbounded surface (logs, panics, error chains), so names appear only
-// in Display, sanitized and capped.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Config PATHS cannot inject into a terminal either.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Environment variable names follow the platform's case rules.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// A derived variable name is bounded at the source.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// flag > env > file for the base URL, on ONE key.
-//
-// The same-key ladder: each layer supplies the same key, and the higher
-// layer wins. Layers do not delete one another.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_url_key_itself_resolves_flag_over_env_over_file() {
@@ -662,8 +579,7 @@ fn the_url_key_itself_resolves_flag_over_env_over_file() {
     assert_eq!(file_only.base_url(), "https://work.example.com");
     assert_eq!(file_only.url_source(), UrlSource::Profile);
 
-    // Env over file: the env value is the resolution result, and the source
-    // is recorded so the credential gate can have its separate say.
+    // Env over file, with the source recorded for the credential gate.
     let env = EnvLayer::default().with_url("https://env.example.com");
     let env_over_file = settings(&overrides, &env).unwrap();
     assert_eq!(env_over_file.base_url(), "https://env.example.com");
@@ -675,45 +591,3 @@ fn the_url_key_itself_resolves_flag_over_env_over_file() {
     assert_eq!(flag_over_all.base_url(), "https://flag.example.com");
     assert_eq!(flag_over_all.url_source(), UrlSource::Flag);
 }
-
-// ---------------------------------------------------------------------------
-// The binding check is at the shared boundary, not inside one TokenSource
-// The credential file plugs in as another implementation
-// and inherits the check without knowing about it.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Bidi and invisible characters.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Config paths stay out of every Debug rendering.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Every error variant is registered in the public exit-code document.
-//
-// The exit-code table is a published API, so a new failure mode must be
-// documented before release. The match below is exhaustive: adding a variant
-// stops this file compiling until its documentation keyword is chosen, and
-// the assertion then fails until the keyword actually appears in the doc.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// The gate's INPUT cannot be forged either.
-//
-// The proof token is unforgeable, and so is its input: `Settings` is a
-// public struct anyone could build with `url_source: Flag` and any base URL
-// they liked, and the secret was readable straight off `EnvLayer` without
-// going near the gate.
-//
-// Both are closed by construction, which is why the two cases below are
-// COMPILE-FAIL tests rather than runtime ones: there is no value of any
-// argument that reaches the unsafe behaviour, so there is nothing to assert
-// at runtime. `trybuild` is not in the dependency set, so the check is done
-// by compiling a probe crate against the real library.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// An unusable URL is diagnosed as such, not as a cross-instance conflict.
-// ---------------------------------------------------------------------------

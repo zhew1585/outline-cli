@@ -1,11 +1,8 @@
 //! `otl docs view <id>`.
 //!
-//! The pager path itself needs a terminal, which a test process piping
-//! stdout does not have; that decision is unit-tested in `pager`. What is
-//! covered here is the contract a script sees: a pipe gets the raw
-//! markdown (never JSON), `--raw` does the same on a terminal, `--json` is
-//! the opt-in machine form, and `--web` prints an absolute URL before
-//! handing it to an opener.
+//! The pager needs a terminal, so it is unit-tested in `pager`. This covers
+//! what a script sees: raw markdown on a pipe, `--raw`, `--json`, and `--web`
+//! printing an absolute URL before handing it to an opener.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -212,8 +209,6 @@ async fn web_with_json_prints_the_link_as_an_object() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn web_refuses_a_document_url_pointing_at_another_origin() {
-    // A hostile or broken server must not be able to make `--web` open an
-    // arbitrary URL. Nothing is printed and no opener runs.
     let mut document = document();
     document["url"] = json!("https://evil.example/doc/x");
     let server = server_with(document).await;
@@ -250,8 +245,7 @@ async fn web_without_a_url_in_the_response_is_an_error() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_cannot_be_launched_still_leaves_the_url_on_stdout() {
-    // The URL is printed BEFORE the opener runs, so a failure to launch is
-    // recoverable by hand.
+    // The URL is printed before the opener runs.
     let server = server_with(document()).await;
     let uri = server.uri();
     let output = blocking(move || {
@@ -272,10 +266,6 @@ async fn a_browser_that_cannot_be_launched_still_leaves_the_url_on_stdout() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pipe_gets_the_body_byte_for_byte() {
-    // No trailing newline in the API response means no trailing newline on
-    // stdout. A script that hashes or diffs the output has to see exactly
-    // what the API returned; the display path is where presentation
-    // adjustments belong.
     let mut document = document();
     document["text"] = json!("no trailing newline");
     let server = server_with(document).await;
@@ -310,10 +300,7 @@ async fn raw_output_is_byte_for_byte_too() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pipe_preserves_control_bytes_that_the_display_path_filters() {
-    // The two paths differ on purpose. A pipe is data: an escape sequence in
-    // the document body belongs to the consumer, byte for byte. The
-    // interactive path replaces the same bytes (unit-tested in `pager`)
-    // because there the consumer is a terminal that would EXECUTE them.
+    // A pipe is data; the interactive path filters these bytes (see `pager`).
     let mut document = document();
     document["text"] = json!("before\u{1b}]52;c;cGF5bG9hZA==\u{7}after");
     let server = server_with(document).await;

@@ -1,10 +1,8 @@
 //! `otl docs search <query>`.
 //!
-//! Table rendering is golden-file tested next to the code (the table only
-//! appears on a TTY, which a piped test process cannot be). What is tested
-//! here is everything observable through the process boundary: the request
-//! that goes out, the `--json` payload that comes back, auto-pagination,
-//! and the truncation warning.
+//! The table only appears on a TTY, so it is golden-tested next to the code.
+//! This covers the request, the `--json` payload, auto-pagination and the
+//! truncation warning.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -126,8 +124,7 @@ async fn the_query_and_collection_filter_reach_the_server() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn results_beyond_one_page_are_fetched_automatically() {
-    // The first page comes back full (100 rows at the applied page size), so
-    // the engine must ask for a second one and merge the two.
+    // A full first page makes the engine ask for a second.
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| hit(&format!("doc-{index}"), "Page one", "col-1"))
@@ -169,8 +166,6 @@ async fn results_beyond_one_page_are_fetched_automatically() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn limit_truncates_with_an_explicit_stderr_warning() {
-    // Truncation is never silent: the rows still go to stdout, and the
-    // warning (with the remedy) goes to stderr.
     let server = MockServer::start().await;
     let full: Vec<Value> = (0..100)
         .map(|index| hit(&format!("doc-{index}"), "Hit", "col-1"))
@@ -235,9 +230,7 @@ fn a_search_without_configuration_exits_2_before_any_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_stopped_by_the_page_cap_does_not_exit_0() {
-    // Same rule as the other list commands: the hits are real and go to
-    // stdout, but a caller reading only stdout must not take exit 0 as
-    // "these are all of them".
+    // The hits still go to stdout, but exit 0 would claim they are all.
     const MAX_PAGES: usize = 100;
     let server = MockServer::start().await;
     for page in 0..MAX_PAGES + 1 {

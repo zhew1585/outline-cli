@@ -1,23 +1,13 @@
 //! The credential-release boundary is structural.
 //!
-//! The gate ([`otl::config::release_token`]) is only as strong as the state
-//! it decides from, so three things have to be impossible to forge:
+//! The gate ([`otl::config::release_token`]) must not be bypassable: no
+//! forged `Settings`, no key read outside the gate, no `BindingChecked`
+//! minted without the check.
 //!
-//! - a `Settings` claiming a `UrlSource` the layers never produced;
-//! - a read of the API key that does not pass through the gate;
-//! - a `BindingChecked` minted without running the check.
-//!
-//! Rust's privacy rules make that a question about MODULE LAYOUT, not about
-//! the `pub` keyword: a private field is visible to the declaring module and
-//! to every descendant of it. Fields declared private in `config` would
-//! still be reachable from `config::anything_added_later`. The security
-//! state therefore lives in leaf modules - `config::resolved` owns
-//! `Settings`, `config::secret` owns the keys, `config::release` owns the
-//! proof token - and none of them is an ancestor of the others.
-//!
-//! These tests check that from both sides: an external crate (what a library
-//! consumer can do) and a sibling module inside `config`
-//! credential source would be able to do).
+//! A private field is visible to its module's descendants, so the security
+//! state lives in leaf modules (`config::resolved`, `config::secret`,
+//! `config::release`). These tests probe from an external crate and from a
+//! sibling module inside `config`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -141,14 +131,8 @@ fn compile_against_otl(source: &str) -> Option<String> {
     // The rlib cargo just built for this test, newest first.
     let otl_rlib = rlib_candidates("libotl-").swap_remove(0);
 
-    // `--emit=metadata`: the question is whether this TYPE-CHECKS, and a
-    // privacy violation is a compile error, so linking answers nothing.
-    // Emitting a binary made the probe depend on the link environment and it
-    // failed on Windows (`LNK1181: cannot open input file
-    // 'windows.0.52.0.lib'` - windows-sys import libraries sit behind a
-    // native search path a hand-built rustc call does not reproduce),
-    // leaving the harness to report itself broken: inconclusive, not a
-    // verdict.
+    // Type-checking is the question, and linking a binary fails on Windows
+    // (windows-sys import libraries are not on a hand-built rustc's path).
     let result = std::process::Command::new(rustc)
         .arg(&src)
         .arg("--edition=2021")
@@ -170,8 +154,7 @@ fn compile_against_otl(source: &str) -> Option<String> {
 
 #[test]
 fn the_gates_inputs_cannot_be_forged_from_outside_the_crate() {
-    // Sanity: a program that only uses the sanctioned API must compile, or a
-    // broken probe harness would make every case below pass vacuously.
+    // A broken harness would make every forgery below pass vacuously.
     let sanctioned = r#"
         fn main() {
             let env = otl::config::EnvLayer::from_process();
@@ -183,7 +166,6 @@ fn the_gates_inputs_cannot_be_forged_from_outside_the_crate() {
         }
     "#;
     let Some(stderr) = compile_against_otl(sanctioned) else {
-        // Compiled, as it must. Now every forgery must fail.
         for (what, source) in FORGERY_ATTEMPTS {
             let stderr =
                 compile_against_otl(source).unwrap_or_else(|| panic!("SAFE RUST CAN STILL {what}"));
@@ -197,21 +179,9 @@ fn the_gates_inputs_cannot_be_forged_from_outside_the_crate() {
     panic!("the probe harness is broken; sanctioned API did not compile:\n{stderr}");
 }
 
-/// Whether a compiler failure is one of the reasons an attack is supposed to
-/// fail, rather than, say, a typo in the probe.
-///
-/// Three shapes count, in increasing order of strength:
-///
-/// - the item is private (`E0451`, `E0616`, `E0603`, "not a tuple struct");
-/// - the field does not exist on that type at all, because it was moved into
-///   a leaf module (`E0609`, `E0560`);
-/// - the SIGNATURE does not admit the attack (`E0061`, `E0050`) - which is
-///   how the laundering case fails now that `fetch` takes no settings
-///   argument: the call cannot even be written.
-///
-/// Each internal attack additionally has a positive control, so a probe that
-/// fails for a stale reason - a renamed field, say - is caught there rather
-/// than passing here.
+/// Whether a compiler failure is one an attack is supposed to hit (privacy,
+/// a field moved into a leaf, or a signature that cannot express the attack)
+/// rather than, say, a typo in the probe.
 fn is_privacy_rejection(stderr: &str) -> bool {
     [
         "private", // the general wording
@@ -229,24 +199,16 @@ fn is_privacy_rejection(stderr: &str) -> bool {
     .any(|marker| stderr.contains(marker))
 }
 
-/// The config module sources, as a compilable standalone crate in a temp dir.
+/// The config module sources, as a compilable standalone crate in a temp dir,
+/// with the same module tree and so the same privacy relationships.
 ///
-/// `mod.rs` becomes a child module of a generated `lib.rs`, so the module
-/// tree - and therefore every privacy relationship inside it - is identical
-/// to the real one.
-///
-/// The copy RECURSES, so a directory module (`config/credentials/mod.rs`)
-/// is carried over rather than leaving a `mod` declaration with no file,
-/// which would fail the permission probe and read as a broken harness. Any
-/// sibling module `config` references through `crate::` is copied and
-/// declared too, so adding one does not silently disable this test.
+/// Sibling modules `config` reaches through `crate::` are copied too.
 fn config_tree_copy() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let copied = copy_tree(&src.join("config"), &dir.path().join("config"));
     assert!(copied >= 5, "expected the config module to have leaf files");
 
-    // Whatever `config` reaches for outside itself has to come along.
     let mut siblings: Vec<String> = Vec::new();
     for entry in walk(&dir.path().join("config")) {
         let source = std::fs::read_to_string(&entry).unwrap();
@@ -318,18 +280,9 @@ fn compile_config_tree(dir: &TempDir) -> Option<String> {
 
 /// The `--extern` arguments that make the copied tree compile.
 ///
-/// The dependency directories can hold SEVERAL rlibs for one crate name: a
-/// dependency built for the host (for a build script) and the same
-/// dependency built for the target both live there, and nothing in the file
-/// name tells them apart. "Newest wins" is therefore a lottery that any
-/// change in build order can flip - which is exactly what happened when the
-/// spec compiler became a build dependency, and it made this harness fail
-/// with a confusing "the config tree did not compile".
-///
-/// So the choice is VALIDATED rather than guessed: candidates are tried
-/// newest-first and the winner is the combination that compiles an
-/// unmodified copy of the tree. A wrong pick cannot quietly weaken the
-/// probes below - it cannot be picked at all.
+/// A crate can have several rlibs (host and target builds) with nothing in
+/// the name to tell them apart, so combinations are tried newest-first and
+/// the first that compiles an unmodified copy wins.
 fn resolved_externs() -> &'static [String] {
     static RESOLVED: OnceLock<Vec<String>> = OnceLock::new();
     RESOLVED.get_or_init(|| {
@@ -393,8 +346,7 @@ fn combinations(candidates: &[Vec<String>]) -> Vec<Vec<String>> {
 fn compile_with(dir: &TempDir, externs: &[String]) -> Option<String> {
     let mut command =
         std::process::Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()));
-    // Metadata only, so both probes ask the compiler the same question. An
-    // rlib never reaches the linker, so this one was not broken on Windows.
+    // Metadata only, so both probes ask the compiler the same question.
     command
         .arg(dir.path().join("lib.rs"))
         .arg("--crate-type=lib")
@@ -419,15 +371,10 @@ fn with_attacker_module(dir: &TempDir, body: &str) {
     std::fs::write(dir.path().join("config/attacker.rs"), body).unwrap();
 }
 
-/// One attack a module added inside `config` must not be able to carry out:
-/// what it does, the attacker source, and a WIDENING that should make it
-/// succeed.
+/// One attack a module added inside `config` must not be able to carry out.
 ///
-/// The widening is a positive control. Without it, a probe that fails for a
-/// stale reason - a field renamed in the leaf, say - is indistinguishable
-/// from a probe that fails because the field is unreachable, and the case
-/// silently stops testing anything while still reporting green. With it, a
-/// rename breaks both halves at once and the test says so.
+/// The widening is a positive control: it must make the attack compile, so a
+/// probe gone stale (a renamed field, say) fails loudly instead of passing.
 struct InternalAttack {
     what: &'static str,
     attacker: &'static str,
@@ -546,8 +493,7 @@ fn widen(dir: &TempDir, edits: &[(&str, &str, &str)]) {
 
 #[test]
 fn a_module_added_inside_config_cannot_forge_the_gates_state() {
-    // Permission probe first: the unmodified tree must compile, or every
-    // case below would "pass" for the wrong reason.
+    // The unmodified tree must compile, or every case below passes vacuously.
     let clean = config_tree_copy();
     if let Some(stderr) = compile_config_tree(&clean) {
         panic!("the probe harness is broken; the config tree did not compile:\n{stderr}");
@@ -555,8 +501,6 @@ fn a_module_added_inside_config_cannot_forge_the_gates_state() {
 
     for attack in INTERNAL_ATTACKS {
         // Positive control: with the item opened up, the attacker compiles.
-        // This is what tells a genuine privacy rejection apart from a probe
-        // that has gone stale.
         let control = config_tree_copy();
         widen(&control, attack.widening);
         with_attacker_module(&control, attack.attacker);
@@ -568,7 +512,7 @@ fn a_module_added_inside_config_cannot_forge_the_gates_state() {
             );
         }
 
-        // The real assertion: unmodified, it must not compile.
+        // Unmodified, it must not compile.
         let dir = config_tree_copy();
         with_attacker_module(&dir, attack.attacker);
         let stderr = compile_config_tree(&dir)
@@ -582,17 +526,8 @@ fn a_module_added_inside_config_cannot_forge_the_gates_state() {
 }
 
 /// Whether a leaf module's source grants any code outside it access to the
-/// module's insides.
-///
-/// A line-prefix match over four spellings of `mod` was the previous
-/// version, and it missed `#[path = "..."] mod x;`, `pub(in crate::config)
-/// mod x;`, `pub(crate)mod x;` (no space), a `mod` and its name split across
-/// lines, and `include!` - which does not even create a submodule, it
-/// splices foreign code into the leaf itself.
-///
-/// So this scans TOKENS with comments and string literals removed: any `mod`
-/// keyword, any `#[path]` attribute, any `include!`. Comments have to go
-/// first because these files discuss modules in prose constantly.
+/// module's insides: any `mod` token, `#[path]` attribute or `include!`,
+/// with comments and string literals removed first.
 fn grants_access_beyond_the_leaf(source: &str) -> Option<String> {
     let code = strip_comments_and_strings(source);
     for (needle, why) in [
@@ -667,9 +602,7 @@ fn find_token(code: &str, needle: &str) -> Option<usize> {
 
 #[test]
 fn the_security_state_lives_in_leaf_modules() {
-    // The whole argument rests on `resolved`, `secret` and `release` having
-    // no descendants: a submodule of any of them would inherit exactly the
-    // access the compile probes prove a sibling does not have.
+    // A submodule of a leaf would inherit the access a sibling lacks.
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config");
     for leaf in ["resolved.rs", "secret.rs", "release.rs"] {
         let source = std::fs::read_to_string(config.join(leaf)).unwrap();
@@ -680,8 +613,7 @@ fn the_security_state_lives_in_leaf_modules() {
         );
     }
 
-    // And the state must be declared in those leaves, not in `config` itself,
-    // where every sibling could reach it.
+    // Declared in `config` itself, the state would be visible to every sibling.
     let mod_rs = std::fs::read_to_string(config.join("mod.rs")).unwrap();
     for (item, leaf) in [
         ("pub struct Settings", "resolved.rs"),
@@ -700,9 +632,8 @@ fn the_security_state_lives_in_leaf_modules() {
 
 #[test]
 fn the_leaf_guard_catches_every_way_of_opening_a_leaf() {
-    // Guards the guard. Each of these compiles and grants a submodule (or
-    // spliced code) the leaf's private access; the previous line-prefix
-    // version saw only the first two.
+    // Each of these compiles and grants a submodule (or spliced code) the
+    // leaf's private access.
     let real = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/config/resolved.rs"),
     )
@@ -727,8 +658,7 @@ fn the_leaf_guard_catches_every_way_of_opening_a_leaf() {
         );
     }
 
-    // And it must not fire on the prose these files are full of: they
-    // discuss modules, `mod.rs`, and "module-tree" constantly.
+    // And it must not fire on prose about modules.
     assert_eq!(grants_access_beyond_the_leaf(&real), None);
     assert_eq!(
         grants_access_beyond_the_leaf("// mod attacker;\nlet x = 1;"),

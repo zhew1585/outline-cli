@@ -1,4 +1,4 @@
-//! Stories 3.3 and 3.4: `otl docs create` and `otl docs update`.
+//! `otl docs create` and `otl docs update`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -15,8 +15,7 @@ const COLLECTION: &str = "11111111-1111-4111-8111-111111111111";
 
 const NOTES: &str = "# Notes\n\nsomething worth keeping\n";
 
-/// A created/updated document as the API answers it - body included, which
-/// is what the write receipt has to drop.
+/// A created/updated document as the API answers it, body included.
 fn document() -> Value {
     json!({
         "id": "doc-new",
@@ -55,8 +54,7 @@ async fn stdin_becomes_the_document_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.create"))
-        // Exact body: nothing extra may be invented, and `publish` must be
-        // a real boolean rather than the string "true".
+        // Exact body, with `publish` a real boolean.
         .and(body_json(json!({
             "text": NOTES,
             "title": "Notes",
@@ -134,9 +132,8 @@ async fn a_file_is_equivalent_to_stdin() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_human_summary_shows_the_id_and_the_absolute_url() {
-    // Table mode needs a terminal, so the summary itself is golden-tested
-    // next to the code. This checks the JSON contract instead: the id and
-    // the server's relative URL are both present for a script to use.
+    // Table mode needs a terminal and is golden-tested next to the code;
+    // this checks the JSON contract.
     let server = server_for("documents.create").await;
     let uri = server.uri();
     let output = blocking(move || {
@@ -271,8 +268,7 @@ async fn update_sends_the_title_alone() {
     let assert = blocking(move || {
         otl_at(&uri)
             .args(["docs", "update", "doc-1", "--title", "Renamed", "--json"])
-            // A script's stdin: present but empty. It must not read as
-            // "replace the body with nothing".
+            // Present but empty stdin is not "replace the body with nothing".
             .write_stdin("")
             .assert()
     })
@@ -308,8 +304,6 @@ async fn update_sends_a_new_body_from_stdin() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_write_receipt_does_not_echo_the_document_body() {
-    // An agent appending one line to a large page used to get the whole
-    // page back, and had to hold it in context to read the revision.
     let server = server_for("documents.update").await;
     let uri = server.uri();
     let output = blocking(move || {
@@ -328,7 +322,6 @@ async fn the_write_receipt_does_not_echo_the_document_body() {
         "the receipt echoed the body back:\n{stdout}"
     );
     let parsed: Value = serde_json::from_str(&stdout).unwrap();
-    // Identity survives; the body and the nested actor do not.
     assert_eq!(parsed["id"], json!("doc-new"));
     assert_eq!(parsed["revision"], json!(1));
     assert_eq!(parsed["urlId"], json!("xyz789"));
@@ -342,8 +335,7 @@ async fn the_write_receipt_does_not_echo_the_document_body() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_verbatim_response_is_still_one_command_away() {
-    // The receipt is a projection, so the escape hatch is part of the
-    // contract: `otl api` forwards the same operation unfiltered.
+    // `otl api` forwards the same operation unfiltered.
     let server = server_for("documents.update").await;
     let uri = server.uri();
     let output = blocking(move || {
@@ -422,9 +414,8 @@ fn exported_file(revision: u64) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exported_file_is_written_back_without_its_block_and_without_an_id() {
-    // The round trip this feature exists for: no ID argument, the metadata
-    // block must not reach the server as document text, and the block's
-    // revision becomes the pin - a real JSON number, not "1".
+    // No id argument, the block stripped from the text, and the block's
+    // revision sent as a numeric pin.
     let server = MockServer::start().await;
     mount_info(&server, 1).await;
     Mock::given(method("POST"))
@@ -453,8 +444,7 @@ async fn an_exported_file_is_written_back_without_its_block_and_without_an_id() 
             .assert()
     })
     .await;
-    // A mismatched body would never match the mock, so success IS the
-    // assertion that the block was stripped.
+    // Success means the exact body matched.
     assert.success();
 }
 
@@ -467,10 +457,8 @@ fn exported_file_without_revision() -> String {
         .collect()
 }
 
-/// `documents.info` answering with the document at `revision`.
-///
-/// `documents.update` is deliberately never mounted alongside this in the
-/// refusal tests: reaching it at all would mean a stale copy was sent.
+/// `documents.info` answering with the document at `revision`. Refusal tests
+/// mount no `documents.update`, so reaching it fails them.
 async fn mount_info(server: &MockServer, revision: u64) {
     let mut document = document();
     document["revision"] = json!(revision);
@@ -487,13 +475,8 @@ async fn mount_info(server: &MockServer, revision: u64) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_document_edited_since_the_export_is_refused_rather_than_overwritten() {
-    // The regression this guards: a whole-body replace used to send
-    // `lastRevision` and trust the server to answer 409. A real Outline
-    // accepted `--if-revision 999` against a document at revision 17 and
-    // wrote anyway, silently losing the newer version - on the one path
-    // that overwrites the whole page. The check is local now, so the mock
-    // answers documents.info honestly and documents.update is unmounted:
-    // reaching it would fail the test.
+    // Real Outline ignores a stale `lastRevision` on a whole-body replace,
+    // so the check is local.
     let server = MockServer::start().await;
     mount_info(&server, 4).await;
 
@@ -519,8 +502,7 @@ async fn a_document_edited_since_the_export_is_refused_rather_than_overwritten()
 
 #[tokio::test(flavor = "multi_thread")]
 async fn if_revision_is_enforced_on_every_mode_that_does_not_read_the_body() {
-    // The three modes that send without reading: a replace, an append and
-    // a prepend. All three used to ignore --if-revision entirely.
+    // The modes that send without reading the body.
     for mode in [None, Some("append"), Some("prepend")] {
         let server = MockServer::start().await;
         mount_info(&server, 17).await;
@@ -544,8 +526,6 @@ async fn if_revision_is_enforced_on_every_mode_that_does_not_read_the_body() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn if_revision_is_enforced_for_a_metadata_only_write_too() {
-    // No body at all: --title still must not land on a document that has
-    // moved past the revision the caller asserted.
     let server = MockServer::start().await;
     mount_info(&server, 17).await;
 
@@ -570,8 +550,7 @@ async fn if_revision_is_enforced_for_a_metadata_only_write_too() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_matching_revision_still_writes_and_still_pins() {
-    // The other half: the check must not refuse a current copy, and the
-    // pin still travels for a server that does honour it.
+    // The pin still travels for a server that honours it.
     let server = MockServer::start().await;
     mount_info(&server, 1).await;
     Mock::given(method("POST"))
@@ -605,9 +584,7 @@ async fn a_matching_revision_still_writes_and_still_pins() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_slug_form_of_an_id_is_not_a_contradiction() {
-    // `otl-e2e-2peEK9IF9n` is what a URL carries and what every other otl
-    // command takes; it was refused against a block naming the same
-    // document by UUID.
+    // The slug a URL carries names the same document as the block's UUID.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.update"))
@@ -636,8 +613,7 @@ async fn the_slug_form_of_an_id_is_not_a_contradiction() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn force_overwrites_the_newer_version() {
-    // --force drops the block's revision, so no pin travels at all and the
-    // write lands on whatever the document is now.
+    // --force drops the block's revision, so no pin travels.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/documents.update"))
@@ -666,8 +642,7 @@ async fn force_overwrites_the_newer_version() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_id_that_contradicts_the_file_is_refused_before_any_request() {
-    // No mocks at all: the refusal must be local, so a mistyped id never
-    // gets the chance to overwrite an unrelated document.
+    // No mocks: the refusal must be local.
     let server = MockServer::start().await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -754,8 +729,7 @@ async fn creating_from_an_exported_file_strips_the_block_and_says_what_it_did() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_piped_body_still_costs_exactly_one_request() {
-    // No block, so nothing to pin to: the request must carry no
-    // lastRevision, and no documents.info may be spent looking for one.
+    // No block: no lastRevision, and no documents.info.
     let server = server_for("documents.update").await;
     let uri = server.uri();
     let assert = blocking(move || {

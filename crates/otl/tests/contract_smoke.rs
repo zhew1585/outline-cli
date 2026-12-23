@@ -1,10 +1,8 @@
 //! Contract smoke test against a real Outline workspace.
 //!
 //! Ignored by default so `cargo test` never touches the network. The CI
-//! contract job runs it with `-- --ignored` and injects credentials via the
-//! `OUTLINE_TEST_URL` / `OUTLINE_TEST_API_KEY` secrets; when those env vars
-//! are absent the test skips at runtime instead of failing. No credentials
-//! or instance URLs live in the repository.
+//! contract job runs it with `-- --ignored` and supplies
+//! `OUTLINE_TEST_URL` / `OUTLINE_TEST_API_KEY`; without them it skips.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,10 +21,6 @@ fn contract_credentials() -> Option<(String, String)> {
     Some((url, key))
 }
 
-// The smoke uses `documents.search` because the current IR table only
-// compiles the documents.* subset. Once the
-// full-endpoint IR lands, switch this to `auth.info` for a
-// cheaper, side-effect-free identity check.
 #[test]
 #[ignore = "contract test: needs OUTLINE_TEST_URL / OUTLINE_TEST_API_KEY"]
 fn documents_search_succeeds_against_real_workspace() {
@@ -35,17 +29,14 @@ fn documents_search_succeeds_against_real_workspace() {
         return;
     };
 
-    // Empty config DIRECTORY too, not just an empty config file: the
-    // credential file lives in that directory and now outranks
-    // OUTLINE_API_KEY, so a developer with a stored credential would be
-    // smoke-testing that one instead of the key this test was given.
+    // An empty config directory too: a stored credential would outrank
+    // OUTLINE_API_KEY.
     let config_dir = tempfile::tempdir().unwrap();
     let output = Command::cargo_bin("otl")
         .unwrap()
         .env("OUTLINE_URL", &url)
         .env("OUTLINE_API_KEY", &key)
-        // A contract test checks the VENDORED spec against the live API;
-        // a synced cache on the runner would test something else.
+        // Test the vendored spec, not a synced cache.
         .env(CACHE_DIR_ENV, no_cache_dir())
         .env_remove("OUTLINE_PROFILE")
         .env("OUTLINE_CONFIG", "")
@@ -62,8 +53,7 @@ fn documents_search_succeeds_against_real_workspace() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let payload: serde_json::Value =
         serde_json::from_str(&stdout).expect("stdout should be JSON for jq consumption");
-    // `otl api` prints the `data` field of the Outline envelope; for
-    // documents.search that is an array of search results (possibly empty).
+    // `otl api` prints the envelope's `data`: here an array of results.
     assert!(
         payload.is_array(),
         "documents.search data payload should be an array, got: {payload}"
