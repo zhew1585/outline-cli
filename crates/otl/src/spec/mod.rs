@@ -155,21 +155,23 @@ fn check_identity(op: &OpSpec) -> Result<(), String> {
     Ok(())
 }
 
+/// The rejection for a string that is too long or not safe to display.
+fn unsafe_text(op: &OpSpec, field: &str) -> Result<(), String> {
+    Err(format!(
+        "operation {:?} has a {field} that is too long or contains control \
+         characters (the value is not shown: printing it is the attack)",
+        op.name
+    ))
+}
+
 /// Nothing that reaches a terminal may carry control characters, and no
 /// field may be implausibly long.
 fn check_text(op: &OpSpec) -> Result<(), String> {
-    let unsafe_text = |field: &str| {
-        Err(format!(
-            "operation {:?} has a {field} that is too long or contains control \
-             characters (the value is not shown: printing it is the attack)",
-            op.name
-        ))
-    };
     if !is_display_safe(&op.summary, spec_compile::MAX_SUMMARY_BYTES) {
-        return unsafe_text("summary");
+        return unsafe_text(op, "summary");
     }
     if !is_display_safe(&op.content_type, spec_compile::MAX_CONTENT_TYPE_BYTES) {
-        return unsafe_text("content type");
+        return unsafe_text(op, "content type");
     }
     check_param_text(op)?;
     check_field_text(op)
@@ -177,35 +179,28 @@ fn check_text(op: &OpSpec) -> Result<(), String> {
 
 /// The text of the request parameters.
 fn check_param_text(op: &OpSpec) -> Result<(), String> {
-    let unsafe_text = |field: &str| {
-        Err(format!(
-            "operation {:?} has a {field} that is too long or contains control \
-             characters (the value is not shown: printing it is the attack)",
-            op.name
-        ))
-    };
     for param in op.params.iter() {
         if param.name.is_empty()
             || !is_display_safe(&param.name, spec_compile::MAX_PARAM_NAME_BYTES)
         {
-            return unsafe_text("parameter name");
+            return unsafe_text(op, "parameter name");
         }
         if !is_display_safe(&param.format, spec_compile::MAX_FORMAT_BYTES) {
-            return unsafe_text("parameter format");
+            return unsafe_text(op, "parameter format");
         }
         // Same cap as a summary: the same `sanitize_display` produced it.
         if !is_display_safe(&param.description, spec_compile::MAX_SUMMARY_BYTES) {
-            return unsafe_text("parameter description");
+            return unsafe_text(op, "parameter description");
         }
         if param.enum_values.len() > spec_compile::MAX_ENUM_VALUES {
-            return unsafe_text("parameter enum");
+            return unsafe_text(op, "parameter enum");
         }
         if !param
             .enum_values
             .iter()
             .all(|value| is_display_safe(value, spec_compile::MAX_ENUM_VALUE_BYTES))
         {
-            return unsafe_text("parameter enum value");
+            return unsafe_text(op, "parameter enum value");
         }
     }
     Ok(())
@@ -213,72 +208,45 @@ fn check_param_text(op: &OpSpec) -> Result<(), String> {
 
 /// The text of the response fields, which become table column headers.
 fn check_field_text(op: &OpSpec) -> Result<(), String> {
-    let unsafe_text = |field: &str| {
-        Err(format!(
-            "operation {:?} has a {field} that is too long or contains control \
-             characters (the value is not shown: printing it is the attack)",
-            op.name
-        ))
-    };
     if op.response_fields.len() > spec_compile::MAX_RESPONSE_FIELDS {
-        return unsafe_text("response field list");
+        return unsafe_text(op, "response field list");
     }
     for field in op.response_fields.iter() {
         if field.name.is_empty()
             || !is_display_safe(&field.name, spec_compile::MAX_PARAM_NAME_BYTES)
         {
-            return unsafe_text("response field name");
+            return unsafe_text(op, "response field name");
         }
         if !is_display_safe(&field.format, spec_compile::MAX_FORMAT_BYTES) {
-            return unsafe_text("response field format");
+            return unsafe_text(op, "response field format");
         }
     }
     check_field_nesting(op)
 }
 
 /// The pre-order encoding of the response fields, which
-/// [`crate::commands::api::describe`] rebuilds a tree from: the first entry
-/// is top-level, a child is exactly one level below the entry it follows,
-/// its parent is an object or an array, and nothing exceeds the compiler's
-/// depth limit. A field may list children and still have `children_omitted`.
+/// [`crate::commands::api::describe`] rebuilds a tree from.
 fn check_field_nesting(op: &OpSpec) -> Result<(), String> {
-    let invalid = || {
-        Err(format!(
-            "operation {:?} declares response field nesting that is not a \
-             bounded pre-order tree, so its nested output paths cannot be \
-             trusted",
-            op.name
-        ))
-    };
-    let mut containers: Vec<engine::ir::FieldContainer> = Vec::new();
-    for (index, field) in op.response_fields.iter().enumerate() {
-        let depth = usize::from(field.depth);
-        if depth > spec_compile::MAX_SCHEMA_DEPTH
-            || (index == 0 && depth != 0)
-            || depth > containers.len()
-        {
-            return invalid();
-        }
-        containers.truncate(depth);
-        if depth > 0
-            && !matches!(
-                containers.get(depth - 1),
-                Some(engine::ir::FieldContainer::Object | engine::ir::FieldContainer::Array)
-            )
-        {
-            return invalid();
-        }
-        if field.children_omitted
-            && !matches!(
+    let fields = op
+        .response_fields
+        .iter()
+        .map(|field| spec_compile::FieldNesting {
+            depth: field.depth,
+            is_container: matches!(
                 field.container,
                 engine::ir::FieldContainer::Object | engine::ir::FieldContainer::Array
-            )
-        {
-            return invalid();
-        }
-        containers.push(field.container);
+            ),
+            children_omitted: field.children_omitted,
+        });
+    if spec_compile::is_bounded_preorder(fields) {
+        return Ok(());
     }
-    Ok(())
+    Err(format!(
+        "operation {:?} declares response field nesting that is not a \
+         bounded pre-order tree, so its nested output paths cannot be \
+         trusted",
+        op.name
+    ))
 }
 
 #[cfg(test)]

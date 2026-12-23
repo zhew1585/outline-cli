@@ -97,13 +97,7 @@ pub fn open(url: &str) -> Result<(), CliError> {
 /// listen for the redirect.
 pub fn spawn(url: &str) -> Result<(), CliError> {
     let opener = Opener::from_env();
-    Command::new(&opener.program)
-        .args(&opener.args)
-        // The URL is one argument, always last, never parsed by a shell.
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    command(&opener, url)
         .spawn()
         .map(|_child| ())
         .map_err(|error| {
@@ -117,24 +111,29 @@ pub fn spawn(url: &str) -> Result<(), CliError> {
         })
 }
 
-/// Spawn one opener for `url`.
-fn launch(opener: &Opener, url: &str) -> Result<(), CliError> {
-    let status = Command::new(&opener.program)
+/// The opener invocation for `url`, with its output discarded.
+fn command(opener: &Opener, url: &str) -> Command {
+    let mut command = Command::new(&opener.program);
+    command
         .args(&opener.args)
         // The URL is one argument, always last, never parsed by a shell.
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| {
-            CliError::failure(anyhow!(
-                "could not launch {} to open the document ({}); \
+        .stderr(Stdio::null());
+    command
+}
+
+/// Run one opener for `url` and wait for it.
+fn launch(opener: &Opener, url: &str) -> Result<(), CliError> {
+    let status = command(opener, url).status().map_err(|error| {
+        CliError::failure(anyhow!(
+            "could not launch {} to open the document ({}); \
                  set {ENV_BROWSER} to a command that opens a URL",
-                opener.program.to_string_lossy(),
-                error.kind()
-            ))
-        })?;
+            opener.program.to_string_lossy(),
+            error.kind()
+        ))
+    })?;
     if !status.success() {
         return Err(CliError::failure(anyhow!(
             "{} exited without opening the document",

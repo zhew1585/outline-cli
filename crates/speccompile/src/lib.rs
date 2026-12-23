@@ -20,7 +20,10 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use document::MAX_PARSED_BYTES;
-pub use rules::{is_safe_op_name, is_safe_path, MAX_OP_NAME_BYTES, MAX_PATH_BYTES};
+pub use rules::{
+    is_bounded_preorder, is_safe_op_name, is_safe_path, FieldNesting, MAX_OP_NAME_BYTES,
+    MAX_PATH_BYTES,
+};
 pub use schema::MAX_SCHEMA_DEPTH;
 pub use text::{
     is_display_safe, MAX_CONTENT_TYPE_BYTES, MAX_ENUM_VALUES, MAX_ENUM_VALUE_BYTES,

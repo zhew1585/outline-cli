@@ -65,42 +65,66 @@ pub(crate) fn check_text(op: &CompiledOp) -> Result<(), CompileError> {
 /// Validate the pre-order encoding before it enters generated code or a
 /// runtime cache. This also guarantees recursive presentation is bounded.
 fn check_field_nesting(op: &CompiledOp) -> Result<(), CompileError> {
-    let invalid = || CompileError::UnsafeText {
+    let fields = op.response_fields.iter().map(|field| FieldNesting {
+        depth: field.depth,
+        is_container: matches!(
+            field.container,
+            crate::FieldContainer::Object | crate::FieldContainer::Array
+        ),
+        children_omitted: field.children_omitted,
+    });
+    if is_bounded_preorder(fields) {
+        return Ok(());
+    }
+    Err(CompileError::UnsafeText {
         operation: op.name.clone(),
         field: "response field nesting",
         reason: "it is not a bounded pre-order tree",
-    };
-    let mut containers = Vec::new();
-    for (index, field) in op.response_fields.iter().enumerate() {
+    })
+}
+
+/// What the nesting rule reads from one response field.
+#[derive(Debug, Clone, Copy)]
+pub struct FieldNesting {
+    /// Nesting depth; 0 is top-level.
+    pub depth: u8,
+    /// Whether the field is an object or an array.
+    pub is_container: bool,
+    /// Whether some of the field's children were left out.
+    pub children_omitted: bool,
+}
+
+/// Whether response fields form a bounded pre-order tree: the first entry
+/// is top-level, a child is exactly one level below the entry it follows,
+/// its parent is an object or an array, and nothing exceeds
+/// [`MAX_SCHEMA_DEPTH`](crate::MAX_SCHEMA_DEPTH).
+///
+/// A container may list children and still have `children_omitted`
+/// (`allOf: [$ref Self, {props}]`), which means some, not all.
+///
+/// The compiler and the runtime cache check both call this, so the two
+/// cannot disagree about what a valid tree is.
+pub fn is_bounded_preorder(fields: impl IntoIterator<Item = FieldNesting>) -> bool {
+    // Whether each open ancestor is a container, outermost first.
+    let mut ancestors: Vec<bool> = Vec::new();
+    for (index, field) in fields.into_iter().enumerate() {
         let depth = usize::from(field.depth);
         if depth > crate::schema::MAX_SCHEMA_DEPTH
             || (index == 0 && depth != 0)
-            || depth > containers.len()
+            || depth > ancestors.len()
         {
-            return Err(invalid());
+            return false;
         }
-        containers.truncate(depth);
-        // A parent must be a container. It may also have `children_omitted`
-        // (`allOf: [$ref Self, {props}]`), which means some, not all.
-        if depth > 0
-            && !matches!(
-                containers.get(depth - 1),
-                Some(crate::FieldContainer::Object | crate::FieldContainer::Array)
-            )
-        {
-            return Err(invalid());
+        ancestors.truncate(depth);
+        if depth > 0 && ancestors.last() != Some(&true) {
+            return false;
         }
-        if field.children_omitted
-            && !matches!(
-                field.container,
-                crate::FieldContainer::Object | crate::FieldContainer::Array
-            )
-        {
-            return Err(invalid());
+        if field.children_omitted && !field.is_container {
+            return false;
         }
-        containers.push(field.container);
+        ancestors.push(field.is_container);
     }
-    Ok(())
+    true
 }
 
 /// Reject an operation whose name or path cannot be used safely, or whose
