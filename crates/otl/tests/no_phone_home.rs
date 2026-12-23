@@ -1,10 +1,11 @@
-//! The CLI never reaches the network on its own: no update check, no spec
-//! check, no telemetry. A request happens only because the user asked.
+//! The CLI never reaches the network on its own: no background update check,
+//! no spec check, no telemetry. A request happens only because the user
+//! asked, and only `otl update` asks about releases.
 //!
 //! Two layers:
 //!
-//! 1. a source scan over `crates/*/src/**`: the document fetch and the
-//!    upstream URL appear only where they belong, the HTTP client crate
+//! 1. a source scan over `crates/*/src/**`: the document fetch, the
+//!    upstream URL and the release URL appear only where they belong, the HTTP client crate
 //!    and raw sockets appear only in the two engine channels, each channel
 //!    has exactly one request-sending call, the two channels do not call
 //!    each other, and the document channel's public surface is the
@@ -97,6 +98,28 @@ const CONFINED: &[Confined] = &[
         ],
         why: "the same rule for the fetcher's method form, which a caller \
               could otherwise use to bypass the free function",
+    },
+    Confined {
+        needle: "get_bytes",
+        allowed: &[
+            "crates/engine/src/fetch.rs",
+            "crates/otl/src/commands/update/release.rs",
+        ],
+        why: "downloading a file is `otl update`'s privilege alone",
+    },
+    Confined {
+        needle: "RELEASES_URL",
+        allowed: &[
+            "crates/otl/src/commands/update/mod.rs",
+            "crates/otl/src/commands/update/release.rs",
+        ],
+        why: "only the update command may ask about releases; any other \
+              caller would be an update check nobody asked for",
+    },
+    Confined {
+        needle: "update_from",
+        allowed: &["crates/otl/src/commands/update/mod.rs"],
+        why: "the same rule for the update itself, which takes any release host",
     },
     Confined {
         needle: "UPSTREAM_SPEC_URL",
@@ -578,7 +601,13 @@ fn the_two_channels_do_not_compose() {
         );
     }
     let client = code("crates/engine/src/client.rs");
-    for forbidden in ["crate::fetch", "fetch::", "DocumentFetch", "get_text"] {
+    for forbidden in [
+        "crate::fetch",
+        "fetch::",
+        "DocumentFetch",
+        "get_text",
+        "get_bytes",
+    ] {
         assert!(
             !client.contains(forbidden),
             "{forbidden:?} in client.rs: the RPC channel must not fetch documents"
@@ -597,12 +626,14 @@ fn the_document_channel_exports_only_what_is_reviewed() {
         "pub const MAX_DOCUMENT_BYTES",
         "pub enum FetchError",
         "pub struct FetchedDocument",
+        "pub struct FetchedBytes",
         "pub struct DocumentFetch",
         "pub fn new",
         "pub fn with_retry_policy",
         "pub fn with_throttle",
         "pub fn with_max_bytes",
         "pub fn get_text",
+        "pub fn get_bytes",
         "pub fn fetch_document",
         "pub fn document_origin",
     ];
@@ -665,6 +696,7 @@ fn a_local_command_works_with_every_outbound_route_dead() {
         // The discovery pair reads only the compiled table.
         vec!["api", "describe", "documents.info"],
         vec!["api", "documents.info", "--help"],
+        vec!["update", "--help"],
         vec!["--help"],
         vec!["--version"],
     ] {

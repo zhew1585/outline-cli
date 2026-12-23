@@ -19,6 +19,7 @@ use crate::commands::doctor::DoctorArgs;
 use crate::commands::fetch::FetchArgs;
 use crate::commands::skill::SkillArgs;
 use crate::commands::spec::SpecArgs;
+use crate::commands::update::UpdateArgs;
 use crate::commands::users::UsersArgs;
 use crate::config::Overrides;
 
@@ -80,6 +81,8 @@ pub enum Command {
     Spec(SpecArgs),
     /// Check this environment: credentials, instance, and spec drift.
     Doctor(DoctorArgs),
+    /// Update otl itself to the latest release.
+    Update(UpdateArgs),
     /// Install the agent skill that ships with this binary, or print it.
     Skill(SkillArgs),
     /// Print a shell completion script (bash, zsh, fish, powershell, elvish).

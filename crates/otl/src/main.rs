@@ -9,7 +9,7 @@ use clap::{CommandFactory, Parser};
 use otl::cli::{Cli, Command};
 use otl::commands::{
     api, attachments, auth, collections, comments, completions, docs, doctor, fetch, skill, spec,
-    users,
+    update, users,
 };
 use otl::exit::ExitCode;
 use otl::failure;
@@ -32,6 +32,7 @@ fn main() -> std::process::ExitCode {
         Command::Fetch(args) => fetch::run(args, mode, &cli.overrides()),
         Command::Spec(args) => spec::run(args, mode),
         Command::Doctor(args) => doctor::run(args, mode, &cli.overrides()),
+        Command::Update(args) => update::run(args, mode),
         Command::Skill(args) => skill::run(args, mode),
         Command::Completions(args) => completions::run(args, Cli::command()),
         Command::Users(args) => users::run(args, mode, &cli.overrides()),

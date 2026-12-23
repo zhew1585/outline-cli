@@ -13,4 +13,5 @@ mod input;
 mod output;
 pub mod skill;
 pub mod spec;
+pub mod update;
 pub mod users;

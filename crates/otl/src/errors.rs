@@ -25,22 +25,37 @@ const RATE_LIMIT_HINT: &str =
 /// Hint appended to network/transport failures.
 const NETWORK_RETRY_HINT: &str =
     "Check your network connection and the OUTLINE_URL host, then retry.";
-/// Hints for the spec-source domain. None of them mention the API key or
-/// the instance URL: neither is involved in fetching a spec.
-const FETCH_NETWORK_HINT: &str =
-    "Check your network connection and that the spec source above is reachable, then retry. \
-     `otl` keeps working on the spec built into the binary meanwhile.";
-const FETCH_AUTH_HINT: &str =
-    "The spec source requires authentication. `otl spec sync` fetches the document \
+/// Advice for the ways an anonymous download can fail. None of it mentions
+/// the API key or the instance URL: neither is involved.
+struct FetchHints {
+    network: &'static str,
+    auth: &'static str,
+    not_found: &'static str,
+    server: &'static str,
+    rate_limit: &'static str,
+}
+
+/// Hints for fetching an OpenAPI document.
+const SPEC_HINTS: FetchHints = FetchHints {
+    network:
+        "Check your network connection and that the spec source above is reachable, then retry. \
+     `otl` keeps working on the spec built into the binary meanwhile.",
+    auth: "The spec source requires authentication. `otl spec sync` fetches the document \
      anonymously and never sends your API key to a spec host; point --url at a \
-     publicly readable copy, or pass --spec with a local file.";
-const FETCH_NOT_FOUND_HINT: &str =
-    "Check the --url value, or pass --spec with a local copy of the document.";
-const FETCH_SERVER_HINT: &str =
-    "The spec source failed to serve the document; it may help to retry later.";
-/// Hint appended when spec-fetch rate-limit retries are exhausted.
-const FETCH_RATE_LIMIT_HINT: &str =
-    "Wait for the spec source's rate limit to reset and run `otl spec sync` again.";
+     publicly readable copy, or pass --spec with a local file.",
+    not_found: "Check the --url value, or pass --spec with a local copy of the document.",
+    server: "The spec source failed to serve the document; it may help to retry later.",
+    rate_limit: "Wait for the spec source's rate limit to reset and run `otl spec sync` again.",
+};
+
+/// Hints for fetching a release of `otl`.
+const RELEASE_HINTS: FetchHints = FetchHints {
+    network: "Check your network connection, then run `otl update` again.",
+    auth: "The release host refused an anonymous download; it may help to retry later.",
+    not_found: "The release may still be publishing; retry later.",
+    server: "The release host failed to serve the file; it may help to retry later.",
+    rate_limit: "Wait for the release host's rate limit to reset and run `otl update` again.",
+};
 
 /// Map an engine error to a `CliError` with a documented exit code and a
 /// polished stderr message.
@@ -172,35 +187,47 @@ fn classify_local(error: &EngineError) -> (ExitCode, String) {
 /// host is reached anonymously and has nothing to do with the API key or
 /// `OUTLINE_URL`.
 pub fn map_fetch_error(error: FetchError) -> CliError {
-    let (code, message) = classify_fetch(&error);
+    map_anonymous_fetch(error, &SPEC_HINTS)
+}
+
+/// [`map_fetch_error`] for a release download: the same exit codes, with
+/// advice about `otl update`.
+pub fn map_release_error(error: FetchError) -> CliError {
+    map_anonymous_fetch(error, &RELEASE_HINTS)
+}
+
+fn map_anonymous_fetch(error: FetchError, hints: &FetchHints) -> CliError {
+    let (code, message) = classify_fetch(&error, hints);
     CliError::new(code, anyhow::Error::new(error).context(message))
 }
 
 /// Pick the exit code and message for a document-fetch error.
-fn classify_fetch(error: &FetchError) -> (ExitCode, String) {
+fn classify_fetch(error: &FetchError, hints: &FetchHints) -> (ExitCode, String) {
     match error {
         // Nothing was sent: the URL never passed local checks.
         FetchError::InvalidUrl { .. } => (ExitCode::Usage, error.to_string()),
         FetchError::ClientBuild(_) => (ExitCode::Failure, error.to_string()),
-        FetchError::Transport { .. } => {
-            (ExitCode::Network, format!("{error}.\n{FETCH_NETWORK_HINT}"))
-        }
-        FetchError::Status { status, .. } => classify_fetch_status(*status, error),
+        FetchError::Transport { .. } => (ExitCode::Network, format!("{error}.\n{}", hints.network)),
+        FetchError::Status { status, .. } => classify_fetch_status(*status, error, hints),
         FetchError::RateLimited { .. } => (
             ExitCode::RateLimited,
-            format!("{error}.\n{FETCH_RATE_LIMIT_HINT}"),
+            format!("{error}.\n{}", hints.rate_limit),
         ),
         FetchError::Unusable { .. } => (ExitCode::Failure, error.to_string()),
     }
 }
 
 /// Class of a non-success status from a document host.
-fn classify_fetch_status(status: u16, error: &FetchError) -> (ExitCode, String) {
+fn classify_fetch_status(
+    status: u16,
+    error: &FetchError,
+    hints: &FetchHints,
+) -> (ExitCode, String) {
     let (exit, hint) = match status {
-        401 | 403 => (ExitCode::Auth, Some(FETCH_AUTH_HINT)),
-        404 => (ExitCode::NotFound, Some(FETCH_NOT_FOUND_HINT)),
+        401 | 403 => (ExitCode::Auth, Some(hints.auth)),
+        404 => (ExitCode::NotFound, Some(hints.not_found)),
         400..=499 => (ExitCode::ApiRequest, None),
-        500..=599 => (ExitCode::Server, Some(FETCH_SERVER_HINT)),
+        500..=599 => (ExitCode::Server, Some(hints.server)),
         _ => (ExitCode::Failure, None),
     };
     let suffix = hint.map(|hint| format!("\n{hint}")).unwrap_or_default();
