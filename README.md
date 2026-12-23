@@ -84,6 +84,8 @@ otl auth logout                        # revoke and forget this profile's creden
 ```
 
 `otl auth login` discovers the instance's OAuth endpoints, registers `otl` as a public client if the instance allows it, and catches the redirect on a loopback port.
+If your browser runs on another machine, as when `otl` is on a remote host, the redirect cannot reach that port.
+Open the printed URL anyway, approve, then copy the address of the page that fails to load and paste it into the terminal.
 Tokens are renewed inside the request channel, so no command fails because a token aged out.
 
 When several credentials exist for a profile, the order is OAuth session, then the credential file's API key, then `OUTLINE_API_KEY`.

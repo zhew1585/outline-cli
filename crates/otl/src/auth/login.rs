@@ -1,6 +1,10 @@
 //! The `otl auth login` flow: discovery, client acquisition, browser
 //! consent, code exchange, storage.
 //!
+//! The code comes back through the loopback redirect, or, when the browser
+//! runs on another machine, through the failed page's address pasted on
+//! stdin.
+//!
 //! Ordering matters in two places:
 //!
 //! - the callback port is bound before a client is registered, because a
@@ -316,7 +320,10 @@ fn authorize(
         pkce.challenge(),
     )?;
     announce(&url, options.open_browser);
-    let code = acquired.server.wait_for_code(&state, options.timeout)?;
+    let pasted = std::io::BufReader::new(std::io::stdin());
+    let code = acquired
+        .server
+        .wait_for_code(&state, options.timeout, pasted)?;
     let tokens = oauth::exchange_code(
         http,
         &metadata.token_endpoint,
@@ -339,8 +346,9 @@ fn announce(url: &str, open_browser: bool) {
         }
     }
     stdio::write_diagnostic_line(&format!(
-        "If the browser does not open, visit this URL:\n\x20 {url}\nWaiting for \
-         the redirect..."
+        "If the browser does not open, visit this URL:\n\x20 {url}\nIf the \
+         browser is on another machine, paste the address of the page that \
+         fails to load here and press Enter.\nWaiting for the redirect..."
     ));
 }
 

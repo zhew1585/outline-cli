@@ -70,6 +70,9 @@ pub struct LoginArgs {
     scope: String,
 
     /// Print the authorization URL instead of opening a browser.
+    ///
+    /// For a browser on another machine: open the URL there, then paste the
+    /// address of the page that fails to load back here.
     #[arg(long)]
     no_browser: bool,
 
