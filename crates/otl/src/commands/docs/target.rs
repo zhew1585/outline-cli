@@ -514,7 +514,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_temporary_file_replaced_after_creation_is_not_deleted() {
         // Random names stop the temp path being occupied in ADVANCE; they
@@ -556,7 +555,6 @@ mod tests {
         assert!(!temp_path.exists(), "the temporary file was left behind");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_removal_that_fails_is_reported_rather_than_swallowed() {
         // After a successful no-overwrite publish the temporary name is a
@@ -608,7 +606,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn landing_is_confirmed_by_identity_not_by_the_path() {
         // The attack the path check could not see: the file is written
@@ -647,7 +644,6 @@ mod tests {
         assert!(confirm_landing(&root, &gone, written).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn without_identities_landing_falls_back_to_resolving_the_path() {
         // The Windows path, exercised here by passing `None`: weaker, but

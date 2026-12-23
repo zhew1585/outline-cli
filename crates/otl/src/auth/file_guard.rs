@@ -11,7 +11,6 @@ use std::fs::{self, DirBuilder};
 use std::path::Path;
 
 use crate::auth::error::StoreError;
-#[cfg(unix)]
 use crate::auth::paths::{DIR_MODE, FORBIDDEN_MODE_BITS};
 use crate::auth::secret_file::display;
 
@@ -19,7 +18,6 @@ use crate::auth::secret_file::display;
 /// group- or other-WRITE. Write access is what lets another user swap the
 /// credential file or the refresh lock; read access is governed by the
 /// files' own 0600, so a conventional 0755 `~/.config` is fine.
-#[cfg(unix)]
 const DIR_FORBIDDEN_WRITE_BITS: u32 = 0o022;
 
 /// What the platform can say about a credential file's permissions.
@@ -91,7 +89,6 @@ pub fn permissions(path: &Path) -> Permissions {
 }
 
 /// Classify already-fetched metadata.
-#[cfg(unix)]
 pub(crate) fn classify(metadata: &fs::Metadata) -> Permissions {
     use std::os::unix::fs::MetadataExt;
 
@@ -145,7 +142,6 @@ fn create_dir(dir: &Path) -> Result<(), StoreError> {
 }
 
 /// A `DirBuilder` that creates the directory owner-only.
-#[cfg(unix)]
 fn dir_builder() -> DirBuilder {
     use std::os::unix::fs::DirBuilderExt;
 
@@ -158,7 +154,6 @@ fn dir_builder() -> DirBuilder {
 ///
 /// Checked on the OPENED directory, so the answer describes the directory
 /// the subsequent operations will actually use.
-#[cfg(unix)]
 pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
     use std::fs::File;
     use std::os::unix::fs::MetadataExt;
@@ -200,7 +195,6 @@ pub fn require_private_dir(dir: &Path) -> Result<(), StoreError> {
 /// Reported rather than judged: [`require_private_dir`] decides usability,
 /// this exists so a health report can state the real mode instead of a
 /// reassuring label.
-#[cfg(unix)]
 pub fn directory_mode(dir: &Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
 
@@ -208,12 +202,7 @@ pub fn directory_mode(dir: &Path) -> Option<String> {
     Some(format!("{:04o}", metadata.mode() & 0o777))
 }
 
-/// Unix-only by construction: every test in here is about POSIX permission
-/// bits and symlinks, and Windows has neither to assert on. Gated on the
-/// MODULE rather than on each item, because a `#[cfg(unix)]` test beside a
-/// plain `use super::*` leaves that import unused on Windows - which
-/// `clippy -- -D warnings` fails on there and nowhere else.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 

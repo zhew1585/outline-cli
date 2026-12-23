@@ -37,16 +37,13 @@ pub const LOCK_FILE_NAME: &str = "credentials.lock";
 
 /// Permission bits the credential file is created with, and validated
 /// against on every read. Unix only.
-#[cfg(unix)]
 pub const FILE_MODE: u32 = 0o600;
 
 /// Permission bits the credential directory is created with. Unix only.
-#[cfg(unix)]
 pub const DIR_MODE: u32 = 0o700;
 
 /// Permission bits that must NOT be set on the credential file: anything
 /// granting group or other access. Unix only.
-#[cfg(unix)]
 pub const FORBIDDEN_MODE_BITS: u32 = 0o077;
 
 /// Maximum length of a profile name.

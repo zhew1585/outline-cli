@@ -135,7 +135,6 @@ fn isolated_otl(tag: &str) -> (PathBuf, PathBuf) {
 /// exists to avoid: a sibling test's `Command::spawn` forks, inherits the
 /// write descriptor, and holds this binary busy for as long as that child
 /// lives.
-#[cfg(unix)]
 fn flush_to_disk(path: &Path) {
     let file = std::fs::File::open(path)
         .unwrap_or_else(|error| panic!("could not reopen {} to flush: {error}", path.display()));

@@ -425,7 +425,6 @@ mod tests {
 
     /// A symlink at the document's path is reported as unusable rather than
     /// resolved: writing through it is how a link becomes a write anywhere.
-    #[cfg(unix)]
     #[test]
     fn a_symlink_is_never_treated_as_an_installed_copy() {
         let dir = tempfile::tempdir().unwrap();

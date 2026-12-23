@@ -76,7 +76,6 @@ pub(crate) fn open_with_timeout(path: &Path, timeout: Duration) -> Result<File, 
 /// Compared by identity (device and inode), not by type: a path swapped
 /// between the check and the open may well point at another REGULAR file,
 /// which a type comparison would happily accept.
-#[cfg(unix)]
 pub(crate) fn is_same_file(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     left.dev() == right.dev() && left.ino() == right.ino()
@@ -103,7 +102,6 @@ mod tests {
 
     /// The watchdog is what closes the window between a file-type check and
     /// the open itself.
-    #[cfg(unix)]
     #[test]
     fn gives_up_on_an_open_that_blocks() {
         let dir = tempfile::TempDir::new().expect("temp dir");
@@ -129,7 +127,6 @@ mod tests {
         let _writer = std::fs::OpenOptions::new().write(true).open(&fifo);
     }
 
-    #[cfg(unix)]
     #[test]
     fn identifies_the_same_file_by_device_and_inode() {
         let file = tempfile::NamedTempFile::new().expect("temp file");

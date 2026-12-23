@@ -34,7 +34,6 @@ pub use crate::auth::file_guard::{
 
 use crate::auth::error::StoreError;
 use crate::auth::file_guard::classify;
-#[cfg(unix)]
 use crate::auth::paths::FILE_MODE;
 
 /// Maximum accepted size of a credential file.
@@ -97,7 +96,6 @@ pub fn read_checked(path: &Path) -> Result<Option<String>, StoreError> {
 ///   at the credential path would hang every command that needs
 ///   credentials. With `O_NONBLOCK` the open returns and the type check
 ///   rejects it. For a regular file the flag has no effect on reads.
-#[cfg(unix)]
 fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
     use rustix::fs::{Mode, OFlags};
 
@@ -113,7 +111,6 @@ fn open_secret_read(path: &Path) -> Result<Option<File>, StoreError> {
 }
 
 /// Explain an open failure in terms of what it means for a credential path.
-#[cfg(unix)]
 fn describe_open_failure(error: rustix::io::Errno) -> String {
     match error {
         rustix::io::Errno::LOOP => "it is a symbolic link, and a credential file must be a \
@@ -131,7 +128,6 @@ fn describe_open_failure(error: rustix::io::Errno) -> String {
 /// A directory, device, socket or FIFO at the credential path is never
 /// something this program wrote, and neither is a file belonging to another
 /// user. Both mean the path is not what it claims to be.
-#[cfg(unix)]
 fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), StoreError> {
     use std::os::unix::fs::MetadataExt;
 
@@ -153,7 +149,6 @@ fn require_regular_owned(metadata: &fs::Metadata, path: &Path) -> Result<(), Sto
 }
 
 /// Name the file type for an error message.
-#[cfg(unix)]
 fn describe_kind(metadata: &fs::Metadata) -> &'static str {
     use std::os::unix::fs::FileTypeExt;
 
@@ -269,15 +264,13 @@ fn create_temp(dir: &Path, target: &Path) -> Result<(File, PathBuf), StoreError>
 
 /// `open(2)` a brand-new file with owner-only permissions from the start.
 fn open_owner_only(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Permission bits belong to the open() call: creating the file and
-        // then chmod-ing it would leave a window in which it is readable.
-        options.mode(FILE_MODE);
-    }
+    // Permission bits belong to the open() call: creating the file and
+    // then chmod-ing it would leave a window in which it is readable.
+    options.mode(FILE_MODE);
     options.open(path)
 }
 
@@ -321,7 +314,6 @@ pub fn open_or_create_owner_only(path: &Path) -> Result<File, StoreError> {
 }
 
 /// Reopen a lock file that already exists, refusing a symlinked path.
-#[cfg(unix)]
 fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
     use rustix::fs::{Mode, OFlags};
 
@@ -343,7 +335,6 @@ fn reopen_existing_lock(path: &Path) -> Result<File, StoreError> {
 /// prevent. Comparing device and inode after acquiring the lock turns that
 /// split into a detected error. The directory being owner-writable-only
 /// means only this user (or root) can even attempt it.
-#[cfg(unix)]
 pub fn still_same_file(file: &File, path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
@@ -379,7 +370,6 @@ fn remove_quietly(path: &Path) {
 /// makes the rename durable, and a caller that just rotated a single-use
 /// refresh token must not be told the write succeeded when it might not
 /// have landed.
-#[cfg(unix)]
 fn sync_dir(dir: &Path) -> Result<(), StoreError> {
     let failed = |reason: String| StoreError::Write {
         path: display(dir),
@@ -415,7 +405,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
-    #[cfg(unix)]
     use crate::auth::paths::DIR_MODE;
 
     /// A scratch directory that cleans itself up.
@@ -436,7 +425,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn write_atomic_creates_the_file_at_exactly_0600() {
         use std::os::unix::fs::PermissionsExt;
@@ -453,7 +441,6 @@ mod tests {
     // `crates/*/src` (a runtime source has no data files to discover). The
     // check therefore lives in `tests/credential_hygiene.rs`.
 
-    #[cfg(unix)]
     #[test]
     fn rewriting_a_wide_open_file_narrows_it_back_to_0600() {
         // rename(2) carries the temp file's own bits, so an atomic write
@@ -469,7 +456,6 @@ mod tests {
         assert_eq!(mode, FILE_MODE, "expected 0600, got {mode:04o}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn ensure_dir_creates_the_final_component_at_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -496,7 +482,6 @@ mod tests {
         assert_eq!(permissions(&path), Permissions::Missing);
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_checked_refuses_a_group_readable_file_with_a_fix_command() {
         use std::os::unix::fs::PermissionsExt;
@@ -516,7 +501,6 @@ mod tests {
         assert_eq!(mode, 0o640, "permissions were silently changed");
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_checked_refuses_every_flavour_of_over_wide_permissions() {
         use std::os::unix::fs::PermissionsExt;
@@ -530,7 +514,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn read_checked_accepts_a_file_stricter_than_0600() {
         use std::os::unix::fs::PermissionsExt;
@@ -555,7 +538,6 @@ mod tests {
 
     // --- finding [15]: what is actually at the path --------------------
 
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_credential_path_is_refused_not_followed() {
         // A link is not a credential file. Following it would read - and,
@@ -572,7 +554,6 @@ mod tests {
         assert!(!text.contains("decoy"), "target content leaked: {text}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_fifo_at_the_credential_path_is_refused_without_hanging() {
         // Without O_NONBLOCK, `open` on a FIFO with no writer blocks
@@ -602,7 +583,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_directory_at_the_credential_path_is_refused() {
         let dir = scratch();
@@ -614,7 +594,6 @@ mod tests {
 
     // --- finding [11]: the containing directory ------------------------
 
-    #[cfg(unix)]
     #[test]
     fn a_world_writable_credential_directory_is_refused() {
         // Write access to the directory is enough to swap the credential
@@ -630,7 +609,6 @@ mod tests {
         let _ = fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_group_writable_credential_directory_is_refused() {
         use std::os::unix::fs::PermissionsExt;
@@ -641,7 +619,6 @@ mod tests {
         let _ = fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_conventional_world_readable_config_directory_is_fine() {
         // `~/.config` is 0755 nearly everywhere. Read access to the
@@ -660,7 +637,6 @@ mod tests {
 
     // --- finding [10]: durability is reported --------------------------
 
-    #[cfg(unix)]
     #[test]
     fn a_write_into_an_unwritable_directory_reports_failure() {
         // Whatever goes wrong, `write_atomic` must not return Ok: a caller

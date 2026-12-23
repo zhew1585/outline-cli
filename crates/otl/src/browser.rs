@@ -174,7 +174,6 @@ mod tests {
         assert_eq!(error.code, crate::exit::ExitCode::Failure);
     }
 
-    #[cfg(unix)]
     #[test]
     fn passes_the_url_as_a_single_argument() {
         // `sh -c 'test "$1" = <url>' --` succeeds only if the URL arrived

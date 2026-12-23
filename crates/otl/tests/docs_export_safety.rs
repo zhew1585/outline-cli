@@ -270,7 +270,6 @@ async fn a_write_that_cannot_be_placed_leaves_the_old_content_alone() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_symlink_at_the_destination_is_replaced_not_written_through() {
     // With `--overwrite`, writing a fresh temp file and renaming it over
@@ -320,7 +319,6 @@ async fn a_symlink_at_the_destination_is_replaced_not_written_through() {
         .contains("body of a"));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_output_directory_that_is_a_symlink_is_refused() {
     use std::os::unix::fs::symlink;
@@ -348,7 +346,6 @@ async fn an_output_directory_that_is_a_symlink_is_refused() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_can_never_leave_an_empty_document_file() {
     // The property the placeholder broke, watched on the path that HAD the
@@ -422,7 +419,6 @@ async fn a_crash_can_never_leave_an_empty_document_file() {
         .contains("body of e"));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_successful_export_reports_itself_as_durable() {
     // `durable` exists so an automated backup can tell "written" from
@@ -449,7 +445,6 @@ async fn a_successful_export_reports_itself_as_durable() {
     assert_eq!(parsed["stray"], json!([]));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_created_parent_that_cannot_be_flushed_is_reported() {
     // This is the test that goes RED if the parent-flush loop is deleted.
@@ -513,7 +508,6 @@ async fn a_created_parent_that_cannot_be_flushed_is_reported() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relative_output_path_is_not_a_false_alarm() {
     // `--out backup` and `--out ./backup` name the same directory, and used
@@ -552,7 +546,6 @@ async fn a_relative_output_path_is_not_a_false_alarm() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_absolute_output_path_stays_clean_too() {
     // The shape every other test in this file uses, asserted explicitly so
@@ -582,7 +575,6 @@ async fn an_absolute_output_path_stays_clean_too() {
     assert_eq!(tree(&out), BTreeSet::from(["Alpha.md".to_string()]));
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leftover_temporary_file_explains_itself_on_the_next_run() {
     // A stray temp file is hidden, so `ls` shows an empty directory. The

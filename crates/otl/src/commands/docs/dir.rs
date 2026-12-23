@@ -51,19 +51,15 @@ pub(super) fn identity_of_handle(file: &std::fs::File) -> Option<FileId> {
 }
 
 /// Open a directory so its inode stays allocated while we hold the handle.
-#[cfg(unix)]
 fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
 /// Pull the identity out of metadata, where the platform has one.
 fn identity_of(metadata: &std::fs::Metadata) -> Option<FileId> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::MetadataExt;
 
-        Some((metadata.dev(), metadata.ino()))
-    }
+    Some((metadata.dev(), metadata.ino()))
 }
 
 /// A directory of the output tree, pinned to the entry it named when it was
@@ -186,12 +182,9 @@ impl Dir {
 /// flushing only the directory that holds the documents would leave the
 /// directory holding that directory unflushed.
 pub fn flush_directory(path: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        std::fs::File::open(path)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|error| format!("cannot flush the directory: {}", error.kind()))
-    }
+    std::fs::File::open(path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| format!("cannot flush the directory: {}", error.kind()))
 }
 
 #[cfg(test)]
@@ -227,7 +220,6 @@ mod tests {
     /// Drop `held` from `Dir` and this fails on Linux while still passing on
     /// macOS, which is the asymmetry that let the gap ship in the first place.
     #[test]
-    #[cfg(unix)]
     fn a_pinned_directory_keeps_its_inode_from_being_reused() {
         let outer = tempfile::tempdir().unwrap();
         let path = outer.path().join("dir");
@@ -283,7 +275,6 @@ mod tests {
         assert!(Dir::open(path).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_child_directory_that_resolves_outside_the_root_is_refused() {
         use std::os::unix::fs::symlink;

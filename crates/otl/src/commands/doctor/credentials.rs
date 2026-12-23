@@ -294,7 +294,6 @@ mod tests {
 
     /// An over-wide credential file must be a PROBLEM that names the file and
     /// its mode, and it must be exit 2 (fix a bit locally), never 4.
-    #[cfg(unix)]
     #[test]
     fn an_over_wide_credential_file_is_a_problem_that_names_it() {
         use std::os::unix::fs::PermissionsExt;

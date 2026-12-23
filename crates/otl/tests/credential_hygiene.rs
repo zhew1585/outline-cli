@@ -102,7 +102,6 @@ fn a_replaced_file_is_never_observed_half_written() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_temporary_file_is_created_owner_only_too() {
     // A temp file wide open even briefly would be a readable window; the
@@ -117,7 +116,6 @@ fn a_temporary_file_is_created_owner_only_too() {
     assert_eq!(mode, 0o600, "got {mode:04o}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_command_needing_credentials_refuses_an_over_wide_file_with_a_fix_command() {
     use std::os::unix::fs::PermissionsExt;
@@ -146,7 +144,6 @@ fn a_command_needing_credentials_refuses_an_over_wide_file_with_a_fix_command() 
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn auth_info_reports_an_over_wide_file_instead_of_refusing_to_run() {
     use std::os::unix::fs::PermissionsExt;
@@ -211,7 +208,6 @@ fn the_credential_health_report_is_reusable_by_doctor() {
     assert!(!rendered.contains(SECRET), "{rendered}");
 }
 
-#[cfg(unix)]
 #[test]
 fn on_unix_the_report_states_the_actual_mode() {
     let dir = tempfile::tempdir().unwrap();
@@ -254,7 +250,6 @@ fn concurrent_refreshes_are_serialized_by_the_lock_file() {
         .expect("the lock must be free once the holder is gone");
 }
 
-#[cfg(unix)]
 #[test]
 fn set_key_stores_a_key_owner_only_and_reports_where() {
     use std::io::Write;
@@ -417,7 +412,6 @@ fn rotating_session(access: &str, refresh: &str) -> OAuthSession {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn set_key_does_not_lose_a_rotation_that_happened_while_it_waited() {
     // End-to-end version of the same race, through the real binary: the key
@@ -519,15 +513,13 @@ fn malformed_credential_files() -> Vec<(&'static str, String)> {
 
 #[test]
 fn a_malformed_credential_file_is_reported_without_any_of_its_content() {
+    use std::os::unix::fs::PermissionsExt;
+
     for (what, body) in malformed_credential_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = CredentialStore::at(dir.path().to_path_buf());
         fs::write(store.path(), &body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(store.path(), fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        fs::set_permissions(store.path(), fs::Permissions::from_mode(0o600)).unwrap();
 
         let message = store
             .load()
@@ -561,6 +553,8 @@ fn a_malformed_credential_file_is_reported_without_any_of_its_content() {
 
 #[test]
 fn the_credential_files_parse_rule_does_not_borrow_the_config_files_wording() {
+    use std::os::unix::fs::PermissionsExt;
+
     // The config file's classifier turns a recognised parser message into a
     // description of the mistake ("unknown key", "a key was given a value of
     // the wrong type", ...). None of those descriptions may appear here: if
@@ -577,11 +571,7 @@ fn the_credential_files_parse_rule_does_not_borrow_the_config_files_wording() {
         let dir = tempfile::tempdir().unwrap();
         let store = CredentialStore::at(dir.path().to_path_buf());
         fs::write(store.path(), &body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(store.path(), fs::Permissions::from_mode(0o600)).unwrap();
-        }
+        fs::set_permissions(store.path(), fs::Permissions::from_mode(0o600)).unwrap();
         let message = store
             .load()
             .map(|_| String::new())
