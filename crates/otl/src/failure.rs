@@ -1,38 +1,13 @@
-//! How a terminating error reaches the caller.
+//! How a terminating error reaches the caller, on stderr.
 //!
-//! # Why this is not just `eprintln!`
-//!
-//! The dual-state rule ("stdout is data, stderr is diagnostics") settled
-//! where an error goes, and the exit-code table settled what it means. What
-//! neither settled is the shape, and for a long time there was only one: a
-//! prose line on stderr, in every state.
-//!
-//! For a human that is right. For the agents this CLI is built to be driven
-//! by it is thin: `--json` produced an empty stdout and a sentence, so the
-//! only machine-readable fact left was the process exit status - and a
-//! caller that reads stdout through a pipe often does not have it, or has it
-//! buried under a shell's own conventions. The nine codes were a published
-//! contract that the structured output state did not publish.
-//!
-//! So `--json` gets the same fact as an object:
+//! The table state prints a prose line. `--json` prints an object instead:
 //!
 //! ```json
 //! { "error": { "exit_code": 2, "code": "usage", "message": "..." } }
 //! ```
 //!
-//! on stderr, where diagnostics already live. `code` is
-//! [`ExitCode::name`] - the same nine classes, not a second taxonomy that
-//! would need its own document and its own drift.
-//!
-//! # What this does NOT cover
-//!
-//! clap's own usage errors (an unknown flag, a missing required argument)
-//! are printed and exited by clap before any of this runs, so they stay
-//! prose in both states. That is deliberate rather than unfinished: those
-//! messages carry a usage synopsis and a suggestion, which is the useful
-//! part, and their exit code is already 2. A caller must not assume every
-//! failure is JSON just because `--json` was passed - the exit code remains
-//! the thing that is always there.
+//! `code` is `ExitCode::name`. clap's own usage errors exit before this
+//! runs, so they stay prose in both states.
 
 use serde_json::json;
 
@@ -45,16 +20,11 @@ pub fn report(error: &CliError, mode: OutputMode) {
     stdio::write_diagnostic_line(&rendered(error, mode));
 }
 
-/// The exact bytes [`report`] writes, so a test can ask about them.
+/// The exact bytes [`report`] writes.
 ///
-/// The JSON form is SCRUBBED rather than verbatim: this object is authored
-/// here, and its `message` interleaves this crate's prose with text from a
-/// server, a filesystem or a config file. That is the same rule
-/// `otl doctor` and `otl api describe` follow, and for the same reason -
-/// nothing round-trips a diagnostic, so the round-trip exemption's premise
-/// does not hold. `write_diagnostic_line` would scrub the line anyway; doing
-/// it through the JSON renderer means the escaping happens before the
-/// scrub, not after, so a hazard cannot ride out inside a `\u` escape.
+/// The JSON form is scrubbed, since `message` carries text from servers,
+/// files and config. Scrubbing in the JSON renderer, before escaping, keeps
+/// a hazard from riding out inside a `\u` escape.
 pub fn rendered(error: &CliError, mode: OutputMode) -> String {
     match mode {
         OutputMode::Table => format!("error: {error}"),
@@ -102,9 +72,6 @@ mod tests {
         assert_eq!(value["error"]["message"], "OUTLINE_URL is not set.");
     }
 
-    /// Code 9 is the one whose meaning a caller most needs from the report
-    /// itself: the output is real and incomplete, so "did it fail" has no
-    /// yes/no answer that is not misleading.
     #[test]
     fn a_partial_failure_says_so_rather_than_reading_as_a_failure() {
         let error = CliError::partial(anyhow::anyhow!("3 of 40 documents were not written"));
@@ -135,9 +102,7 @@ mod tests {
         assert_eq!(before, names.len(), "two exit codes share a name");
     }
 
-    /// The scrub has to happen on the way into the JSON, not after it: a
-    /// message carrying an escape sequence must not arrive as a `\u` escape
-    /// that a consumer un-escapes back into the terminal.
+    /// The scrub happens before JSON escaping, so no `\u` escape survives.
     #[test]
     fn a_hostile_message_is_scrubbed_rather_than_escaped_into_the_output() {
         let error = CliError::failure(anyhow::anyhow!("bad \u{1b}]52;c;cGF5bG9hZA==\u{7} value"));

@@ -34,12 +34,8 @@ pub enum ExitCode {
 }
 
 impl ExitCode {
-    /// The stable machine-readable name of this code.
-    ///
-    /// Not a second taxonomy: it is the same nine classes the numeric table
-    /// publishes, spelled so a reader does not have to keep the table in
-    /// their head. Renaming one is exactly as breaking as changing what a
-    /// number means, and is governed by the same rule.
+    /// The stable machine-readable name of this code. Renaming one is as
+    /// breaking as changing what a number means.
     pub fn name(self) -> &'static str {
         match self {
             Self::Success => "success",
@@ -94,12 +90,8 @@ impl CliError {
         Self::new(ExitCode::Failure, source)
     }
 
-    /// A partial failure of a batch command (exit code 9).
-    ///
-    /// Reserved for commands that keep going after an individual item
-    /// fails: the successful part of the work stands, and this code tells a
-    /// script that the batch was incomplete without pretending it failed
-    /// wholesale.
+    /// A partial failure of a batch command (exit code 9): some items
+    /// failed, and the rest of the work stands.
     pub fn partial(source: impl Into<anyhow::Error>) -> Self {
         Self::new(ExitCode::Partial, source)
     }

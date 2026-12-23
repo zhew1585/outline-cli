@@ -4,19 +4,13 @@
 //!
 //! - `Json`: pretty JSON, jq-consumable, no color or decoration. Chosen by
 //!   `--json` or whenever stdout is not a TTY.
-//! - `Table`: schema-driven table for list-shaped payloads, chosen only on
-//!   a TTY. Column RANKING comes from the operation's compiled response
-//!   schema via one generic policy - there is no per-endpoint rendering code
-//!   and no per-endpoint data anywhere in the IR - and the payload decides
-//!   which of the ranked fields are actually shown, since no schema facet
-//!   here states that a field is always present. Non-list payloads fall back
-//!   to JSON, and so does a payload whose keys the schema does not describe
-//!   at all (spec drift, or a shape the spec never declared).
+//! - `Table`: a table for list-shaped payloads, chosen only on a TTY.
+//!   Columns are ranked from the operation's compiled response schema by
+//!   one generic policy, and the payload decides which are shown. Other
+//!   payloads fall back to JSON.
 //!
 //! Nothing here emits ANSI escapes, and cell text is scrubbed of control
-//! characters: server-controlled strings must not smuggle escapes or line
-//! breaks into the terminal. Any future decoration must be gated on
-//! [`OutputMode::Table`] so that non-TTY output stays decoration-free.
+//! characters. Any future decoration must be gated on [`OutputMode::Table`].
 
 use engine::{FieldSpec, ParamType};
 use serde_json::{Map, Value};
@@ -28,16 +22,11 @@ const MAX_TABLE_COLUMNS: usize = 4;
 /// Maximum terminal width (in columns, not characters) of one table cell,
 /// including the truncation marker.
 const MAX_CELL_WIDTH: usize = 40;
-/// Maximum number of grapheme clusters kept in one table cell.
-///
-/// Display width alone is not a resource bound: zero-width codepoints
-/// (combining marks, joiners) let a visually tiny cell carry an unbounded
-/// number of them.
+/// Maximum number of grapheme clusters kept in one table cell, since
+/// zero-width codepoints make display width no resource bound.
 const MAX_CELL_CLUSTERS: usize = 200;
-/// Maximum number of codepoints kept in one table cell.
-///
-/// A single grapheme cluster can absorb an unlimited number of combining
-/// marks, so a cluster count is not a resource bound on its own either.
+/// Maximum number of codepoints kept in one table cell, since one grapheme
+/// cluster can absorb unlimited combining marks.
 const MAX_CELL_CHARS: usize = 400;
 /// Marker appended to truncated cells.
 const TRUNCATION_MARK: &str = "\u{2026}"; // …
@@ -97,39 +86,18 @@ pub fn render(
     }
 }
 
-/// Render a payload as JSON, with no schema involved.
-///
-/// [`render`] takes the operation's response schema because it may pick
-/// table columns from it; in JSON mode it never looks. Callers that only
-/// ever emit JSON - the curated commands printing raw server rows, or a
-/// summary they built themselves - say so with this instead of handing
-/// `render` an empty schema that reads like an oversight.
+/// Render a payload as JSON, with no schema involved. For callers that only
+/// ever emit JSON.
 pub fn render_json(payload: &Value) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(payload)
 }
 
-/// Render JSON that `otl` AUTHORED, scrubbing every string in it.
+/// Render JSON that `otl` authored, scrubbing every string and key in it
+/// with [`crate::stdio::scrub_terminal_controls`].
 ///
-/// The `--json` exemption documented in [`crate::text`] is about one thing:
-/// a SERVER RESPONSE has to round-trip byte-for-byte, because that payload
-/// is the server's contract and `render_golden`'s JSON test pins it. That
-/// reasoning does not reach an object this CLI writes itself - `otl doctor`'s
-/// report, `otl api describe`'s contract, every `otl auth` result - which
-/// nothing round-trips, and
-/// which interleaves authored prose with text from a spec document, a
-/// filesystem or a server error. Those are the same foreign values the human
-/// rendering scrubs; the state they are printed in does not change what they
-/// are.
-///
-/// So there is one rule with two sinks rather than two policies: [`render`]
-/// (a response) is exempt, this (a document about one) is not. Scrubbing at
-/// the SINK rather than at each field is deliberate for the same reason
-/// [`crate::stdio::scrub_terminal_controls`] is - it holds for fields that
-/// do not exist yet.
-///
-/// Object KEYS are scrubbed too. Every key today is an authored `&'static
-/// str`, so this changes nothing; it costs one comparison and removes the
-/// question.
+/// A server response rendered by [`render`] is exempt so it round-trips
+/// (see [`crate::text`]). An object this CLI writes, such as `otl doctor`'s
+/// report, round-trips nothing and carries foreign text, so it is scrubbed.
 pub fn render_json_scrubbed(payload: &Value) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(&scrub_value(payload))
 }
@@ -156,14 +124,9 @@ fn scrub_value(value: &Value) -> Value {
 
 /// Render a table with caller-chosen columns.
 ///
-/// The curated commands (`otl docs search`, `otl collections list`, ...)
-/// pick their own columns instead of letting [`select_columns`] guess, but
-/// share this layout, cell sanitizing and truncation with the generic
-/// renderer - there is deliberately no per-command table code.
-///
-/// `rows` must be rectangular with respect to `headers`; shorter rows are
-/// padded with empty cells and extra cells are dropped, so a mismatch
-/// cannot panic on an index.
+/// For the curated commands, which pick their own columns instead of
+/// letting [`select_columns`] guess. Shorter rows are padded with empty
+/// cells and extra cells are dropped.
 pub fn render_columns(headers: &[&str], rows: &[Vec<String>]) -> String {
     if rows.is_empty() {
         return EMPTY_LIST_PLACEHOLDER.to_string();
@@ -186,11 +149,9 @@ pub fn render_columns(headers: &[&str], rows: &[Vec<String>]) -> String {
 
 /// Render label/value pairs as an aligned two-column block.
 ///
-/// Used by the curated commands that report ONE object (`otl docs create`,
-/// `otl docs update`) rather than a list. Values are scrubbed of control
-/// characters, like every other piece of server text that reaches a
-/// terminal, but deliberately NOT truncated: a document URL is the point of
-/// the output, and a 40-column cell would cut it in half.
+/// For curated commands that report one object (`otl docs create`).
+/// Values are scrubbed of control characters but not truncated, so a
+/// document URL stays whole.
 pub fn render_pairs(pairs: &[(&str, String)]) -> String {
     let labels: Vec<String> = pairs
         .iter()
@@ -217,8 +178,7 @@ pub fn render_pairs(pairs: &[(&str, String)]) -> String {
 
 /// Replace control characters (ANSI escapes, newlines, tabs) with spaces.
 ///
-/// The length-bounding half of [`sanitize_cell`] is deliberately absent:
-/// this is for values that must stay whole (see [`render_pairs`]).
+/// Unlike [`sanitize_cell`], this does not truncate.
 fn scrub_control_chars(raw: &str) -> String {
     raw.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -227,11 +187,8 @@ fn scrub_control_chars(raw: &str) -> String {
 
 /// The terminal column width of `text`, summed over grapheme clusters.
 ///
-/// Public because layout decisions outside this module need the same
-/// measure - notably [`crate::pager`], which has to know how many terminal
-/// rows a line will wrap onto. Character counts are wrong for CJK (two
-/// columns each), combining marks (zero) and emoji ligatures (one cluster
-/// of width two whose codepoints sum to more).
+/// Public for [`crate::pager`], which measures how many rows a line wraps
+/// onto.
 pub fn display_columns(text: &str) -> usize {
     display_width(text)
 }
@@ -260,27 +217,11 @@ fn try_render_table(payload: &Value, schema: &[FieldSpec]) -> Option<String> {
 /// Pick up to [`MAX_TABLE_COLUMNS`] columns, from the response schema when
 /// it describes this payload and from the data itself otherwise.
 ///
-/// The schema supplies the RANKING, which is a property of the operation and
-/// therefore stable across responses. Which of the ranked fields become
-/// columns depends on what the payload actually carries, because an OpenAPI
-/// schema cannot say that: `nullable: false` only forbids an explicit null
-/// for a field that IS present, and the vendored spec declares no `required`
-/// list for any response schema at all. Selecting purely from the schema
-/// would therefore print columns that are empty in every row while crowding
-/// out fields the response does carry.
-///
-/// So a schema field becomes a candidate only if some row HAS CONTENT for
-/// it, and the top [`MAX_TABLE_COLUMNS`] candidates win, in ranked order.
-/// Content, not mere presence: a nullable field is often present and
-/// explicitly `null` in every row, which renders as a blank cell, and a
-/// column that is blank in every row is exactly the noise this filter exists
-/// to remove - it would also consume one of the four slots and push out a
-/// field that does have something to show. Neither row order nor map
-/// iteration order can influence the result.
-///
-/// The data-driven policy remains for payloads no schema describes - a raw
-/// `--body` call, an operation whose spec declares no response shape, or
-/// spec drift - and is chosen when the schema contributes no candidate.
+/// The schema supplies the ranking. A schema field is a candidate only if
+/// some row has content for it, since the vendored spec declares no
+/// `required` list for any response. The top candidates win, in ranked
+/// order, independent of row order and map iteration order. When the schema
+/// contributes no candidate, columns are picked from the data.
 fn select_columns<'a>(rows: &[&'a Map<String, Value>], schema: &'a [FieldSpec]) -> Vec<&'a str> {
     let from_schema: Vec<&'a str> = rank_schema_columns(schema)
         .into_iter()
@@ -295,15 +236,9 @@ fn select_columns<'a>(rows: &[&'a Map<String, Value>], schema: &'a [FieldSpec]) 
 
 /// Whether a value would render as anything the reader can see.
 ///
-/// The question is about the CELL, not the raw value, so it runs the same
-/// [`clean_char`] the renderer does and asks what is left. A string-level
-/// test would call `"\u{1b}"` content and the cell would be blank (the
-/// escape becomes a space), and it would call `"\u{200b}"` content too (the
-/// zero-width space is dropped). Several such fields in one row could
-/// otherwise fill all four columns with nothing.
-///
-/// Absent and `null` are empty by definition. `false` and `0` are content:
-/// they are values a reader wants to see.
+/// Strings are judged after [`clean_char`], so `"\u{1b}"` or `"\u{200b}"`
+/// alone is not content. Absent and `null` are empty; `false` and `0` are
+/// content.
 fn has_content(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
@@ -314,10 +249,8 @@ fn has_content(value: Option<&Value>) -> bool {
 
 /// Whether the cell this text renders to would occupy any terminal column.
 ///
-/// Runs the same per-character cleaning [`sanitize_cell`] does, then asks
-/// whether any grapheme cluster is both printable and non-zero-width. Sharing
-/// [`clean_char`] is what keeps the two answers consistent: a category the
-/// cleaner drops must not be a category the content test counts.
+/// Runs the same [`clean_char`] as [`sanitize_cell`], then asks whether any
+/// grapheme cluster is both printable and non-zero-width.
 fn renders_visibly(raw: &str) -> bool {
     let cleaned: String = raw.chars().filter_map(clean_char).collect();
     cleaned.graphemes(true).any(|cluster| {
@@ -326,30 +259,19 @@ fn renders_visibly(raw: &str) -> bool {
     })
 }
 
-/// Rank EVERY displayable schema field, best column first.
-///
-/// One rule set for every operation, derived from facets any OpenAPI schema
-/// can state - there is no per-endpoint knowledge here or in the IR:
+/// Rank every displayable schema field, best column first:
 ///
 /// 1. anything not displayable as a single value (objects, arrays, unions)
 ///    is dropped;
-/// 2. the IDENTITY column is the first `uuid`-formatted field that cannot be
-///    null, or else a field literally named `id`;
-/// 3. the LABEL column is the first plain string that cannot be null (a
-///    string with no `format`, so not an id, timestamp, URL or e-mail),
-///    preferring one the schema does NOT mark `readOnly`: a writable string
-///    is the name the user gave the object, while a read-only one is derived
-///    from it;
+/// 2. the identity column is the first `uuid`-formatted field that cannot be
+///    null, or else a field named `id`;
+/// 3. the label column is the first plain string that cannot be null,
+///    preferring one not marked `readOnly` (the name the user gave);
 /// 4. then the timestamps that cannot be null, in declaration order;
 /// 5. then the remaining fields that cannot be null, then the nullable ones.
 ///
-/// `nullable: false` is used as "worth a column when present" - a value that
-/// cannot be null is never a blank cell - and never as "always present",
-/// which no OpenAPI facet here states. Ties are always broken by the
-/// schema's own declaration order, which is how the spec ranks its fields.
-///
-/// The full ranking is returned, not the top four: the caller drops fields
-/// the payload does not carry before taking a limited number of columns.
+/// Ties are broken by declaration order. The full ranking is returned; the
+/// caller drops fields the payload does not carry.
 fn rank_schema_columns(schema: &[FieldSpec]) -> Vec<&str> {
     let scalars: Vec<&FieldSpec> = schema
         .iter()
@@ -396,20 +318,12 @@ fn is_plain_label(field: &FieldSpec) -> bool {
 
 /// Pick columns from the response itself, for payloads no schema describes.
 ///
-/// Determinism rules, so the same payload always yields the same header:
+/// The same payload always yields the same header:
 ///
-/// - the candidate set is the UNION of the keys of every row, never a
-///   sample, so an optional field missing from the first row (or from any
-///   other) cannot change the column set;
-/// - ordering is by fixed priority and then by key name, so it depends on
-///   neither row order nor JSON object iteration order;
-/// - a key whose value is a container in any row is dropped entirely, so a
-///   column is never half-rendered;
-/// - a key with no visible content in any row is dropped, by the same
-///   [`has_content`] test the schema path uses. Both paths need it: this one
-///   is reached whenever the schema contributes nothing, which is exactly
-///   when every schema-ranked field was blank, and picking four more blank
-///   columns here would push out the one field that does have something.
+/// - candidates are the union of the keys of every row;
+/// - ordering is by fixed priority, then key name;
+/// - a key whose value is a container in any row is dropped;
+/// - a key with no [`has_content`] value in any row is dropped.
 fn select_data_columns<'a>(rows: &[&'a Map<String, Value>]) -> Vec<&'a str> {
     let mut candidates: Vec<&str> = Vec::new();
     for row in rows {
@@ -464,25 +378,16 @@ fn cell_text(value: Option<&Value>) -> String {
 
 /// How one character is rendered in a cell, or `None` when it is dropped.
 ///
-/// Each category from [`crate::text::Hazard`] gets its own answer, for its
-/// own reason - which is why the match below is exhaustive rather than a
-/// catch-all: a category added later must be decided here, not defaulted.
+/// The match over [`crate::text::Hazard`] is exhaustive so a new category
+/// must be decided here:
 ///
-/// - a CONTROL character becomes a space. Most of them stand where a space
-///   belongs (a newline or tab in a title), so a space keeps the words apart
-///   and the ANSI escape harmless.
-/// - a BIDI FORMAT character becomes U+FFFD. Dropping it silently would hide
-///   that a title was built to mislead, and its effect is not confined to
-///   this cell: an unterminated override reorders the rest of the row.
-/// - an INVISIBLE character is dropped. It occupies no column, so replacing
-///   it would make the cell wider than the text it came from, and the
-///   content test in [`has_content`] would start counting a cell of nothing
-///   as a cell worth a column.
-/// - a JOINER is kept. This is DATA: `U+200D` is what makes an emoji
-///   ligature one glyph and `U+200C` is part of correctly spelled Persian
-///   and Hindi, so removing it would corrupt the value being displayed. It
-///   has no scope beyond the characters it joins, so it cannot affect the
-///   rest of the row.
+/// - a control character becomes a space, since most stand where one
+///   belongs (a newline or tab in a title);
+/// - a bidi format character becomes U+FFFD: an unterminated override would
+///   reorder the rest of the row, and dropping it would hide the attempt;
+/// - an invisible character is dropped, since it occupies no column;
+/// - a joiner is kept: it is part of emoji ligatures and correctly spelled
+///   Persian and Hindi, and affects only the characters it joins.
 fn clean_char(c: char) -> Option<char> {
     match crate::text::hazard(c) {
         None | Some(crate::text::Hazard::Joiner) => Some(c),
@@ -496,16 +401,10 @@ fn clean_char(c: char) -> Option<char> {
 /// mark bidi format characters, drop invisible ones, and truncate the cell to
 /// fit every cell limit.
 ///
-/// Truncation works on GRAPHEME CLUSTERS, never on codepoints: an emoji
-/// ligature (skin-tone modifier, ZWJ sequence, family emoji) is one cluster
-/// two columns wide, whose codepoint widths sum to far more, and splitting
-/// it would emit a mangled fragment.
-///
-/// Three independent limits apply, and whichever trips first truncates:
-/// display width ([`MAX_CELL_WIDTH`]), cluster count
-/// ([`MAX_CELL_CLUSTERS`]) and codepoint count ([`MAX_CELL_CHARS`]). Width
-/// alone bounds neither the terminal's work nor our output size, because
-/// zero-width codepoints are free in width terms.
+/// Truncation works on grapheme clusters, so an emoji ligature is never
+/// split. Whichever limit trips first truncates: display width
+/// ([`MAX_CELL_WIDTH`]), cluster count ([`MAX_CELL_CLUSTERS`]) or codepoint
+/// count ([`MAX_CELL_CHARS`]).
 fn sanitize_cell(raw: &str) -> String {
     let cleaned: String = raw.chars().filter_map(clean_char).collect();
     if fits_cell(&cleaned) {
@@ -555,9 +454,8 @@ fn display_width_of(cluster: &str) -> usize {
 
 /// Lay out header and body cells with padded, gap-separated columns.
 ///
-/// Padding is computed from terminal display width, not character count:
-/// `format!("{:<width$}")` pads to a character count, which misaligns every
-/// column after a CJK or emoji cell.
+/// Padding is computed from terminal display width, not character count,
+/// so CJK and emoji cells stay aligned.
 fn layout_table(header: &[String], body: &[Vec<String>]) -> String {
     let widths: Vec<usize> = header
         .iter()

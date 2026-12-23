@@ -1,21 +1,16 @@
 //! Field selection for the curated commands.
 //!
-//! The curated commands do not get their own rendering code: they declare
-//! WHICH fields to show (as RFC 6901 JSON pointers into a response row) and
-//! this module turns rows into cell text. Layout, sanitizing and truncation
-//! stay in [`crate::render`], which is shared with the generic table
-//! renderer. Adding a command therefore adds a column list, never a
-//! renderer.
+//! A command declares which fields to show, as RFC 6901 JSON pointers into a
+//! response row, and this module turns rows into cell text. Layout,
+//! sanitizing and truncation stay in [`crate::render`].
 
 use serde_json::Value;
 
-/// Pointer for a column whose value the COMMAND fills in rather than the
-/// response row: a resolved collection name, a derived document count.
+/// Pointer for a column whose value the command fills in rather than the
+/// response row, such as a resolved collection name.
 ///
-/// The empty string is the RFC 6901 pointer to the whole document, which
-/// is a container and therefore renders as an empty cell - so a command
-/// that forgets to fill such a column produces a blank, never a wrong
-/// value picked up from somewhere else.
+/// The empty pointer selects the whole row, a container, so an unfilled
+/// column renders blank.
 pub const COMPUTED: &str = "";
 
 /// One column of a curated table.
@@ -95,8 +90,7 @@ pub fn cell(item: &Value, column: &Column) -> String {
 /// The scalar at `pointer`, as text.
 ///
 /// Missing values, JSON `null`, and containers all render as the empty
-/// string: a table cell is a scalar slot, and dumping a nested object into
-/// one would be noise, not information.
+/// string.
 pub fn text_at(item: &Value, pointer: &str) -> String {
     match item.pointer(pointer) {
         Some(Value::String(text)) => text.clone(),
@@ -115,9 +109,7 @@ pub fn string_at<'a>(item: &'a Value, pointer: &str) -> Option<&'a str> {
 /// Shorten an ISO 8601 UTC timestamp to minute precision.
 ///
 /// Only the exact shape Outline emits (`YYYY-MM-DDTHH:MM:SS...Z`) is
-/// rewritten, to `YYYY-MM-DD HH:MM UTC`. The zone marker is kept because
-/// dropping it would silently present UTC as local time. Anything else is
-/// passed through untouched rather than guessed at.
+/// rewritten, to `YYYY-MM-DD HH:MM UTC`. Anything else passes through.
 fn shorten_timestamp(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let shaped = bytes.len() >= 17
@@ -138,10 +130,6 @@ fn shorten_timestamp(raw: &str) -> String {
 }
 
 /// Collapse every run of whitespace to a single space and trim the ends.
-///
-/// Search snippets are prose that can contain newlines; a table cell is one
-/// line. (Control characters are additionally neutralized by
-/// [`crate::render`], which every cell passes through.)
 fn collapse_whitespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -204,8 +192,7 @@ mod tests {
 
     #[test]
     fn timestamp_shortening_never_panics_on_multibyte_input() {
-        // Slicing by byte index would panic mid-codepoint; the shape check
-        // must therefore reject anything non-ASCII before slicing.
+        // The shape check must reject non-ASCII before slicing by byte.
         for raw in [
             "2026-08-\u{00e9}0T15:30:37Z",
             "\u{1f600}\u{1f600}\u{1f600}Z",

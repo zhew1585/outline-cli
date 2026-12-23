@@ -1,15 +1,8 @@
 //! The command tree, as data.
 //!
-//! `Cli` lives in the library rather than in `main.rs` for one reason: the
-//! help text is a contract with the agents that drive this CLI, and a
-//! contract needs a machine to guard it. `tests/help_coverage.rs` and
-//! `tests/skill_surface.rs` walk this tree with `CommandFactory` and assert
-//! that every argument carries help and that every command the shipped
-//! skill names really exists. Neither test can reach a private type in a
-//! binary crate, and a second copy of the tree written for the tests would
-//! guard the copy instead of the thing that ships.
-//!
-//! `main.rs` keeps the dispatch, which is the part that has no contract.
+//! It lives in the library so `tests/help_coverage.rs` and
+//! `tests/skill_surface.rs` can walk it with `CommandFactory`. `main.rs`
+//! keeps the dispatch.
 
 use std::path::PathBuf;
 

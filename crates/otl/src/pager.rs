@@ -1,19 +1,15 @@
 //! Writing document text to a terminal, and `$PAGER` handling.
 //!
-//! There are exactly two output paths, and the difference between them is
-//! the whole point of this module:
+//! There are two output paths:
 //!
-//! - **verbatim** (a pipe, a redirect, `--raw`): the bytes of the document
-//!   and nothing else. No pager, no added newline, no filtering. A script
-//!   that hashes or diffs the output must get what the API returned.
-//! - **interactive** (a terminal, no `--raw`): a DISPLAY of the document.
-//!   Control sequences are neutralized, a trailing newline is added so the
-//!   shell prompt starts on its own line, and the result goes through
+//! - **verbatim** (a pipe, a redirect, `--raw`): the bytes the API returned
+//!   and nothing else.
+//! - **interactive** (a terminal, no `--raw`): control sequences are
+//!   neutralized, a trailing newline is added, and the result goes through
 //!   `$PAGER` when it does not fit on one screen.
 //!
-//! The pager is spawned with the content on its stdin - never through a
-//! shell and never with the content as an argument - so a document body
-//! cannot become part of a command line.
+//! The pager gets the content on its stdin, never through a shell or as an
+//! argument.
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -29,15 +25,9 @@ pub const ENV_PAGER: &str = "PAGER";
 const DEFAULT_PAGER: &str = "less";
 /// Arguments given to the default pager.
 ///
-/// `-F` makes even a mis-measured short document behave like plain output;
-/// `-X` stops `less` from clearing the screen on exit, so the document stays
-/// in the scrollback.
-///
-/// `-R` is deliberately NOT passed. It tells `less` to send ANSI sequences
-/// through to the terminal, and the interactive path has already replaced
-/// them - so `-R` could only ever matter for a sequence that slipped past
-/// the filter, which is exactly the case where displaying it literally is
-/// the safer outcome.
+/// `-F` makes a mis-measured short document behave like plain output; `-X`
+/// keeps the document in the scrollback. `-R` is not passed, so a sequence
+/// that slipped past the display filter is shown literally.
 const DEFAULT_PAGER_ARGS: &[&str] = &["-F", "-X"];
 /// Terminal height assumed when it cannot be measured.
 const FALLBACK_HEIGHT: u16 = 24;
@@ -60,23 +50,20 @@ pub struct Pager {
 impl Pager {
     /// The pager named by `$PAGER`, or `less` with sensible defaults.
     ///
-    /// `$PAGER` is split on ASCII whitespace only: no shell is involved, so
-    /// quoting and metacharacters are not interpreted (and cannot be used
-    /// to smuggle a second command).
+    /// `$PAGER` is split on ASCII whitespace only, with no shell, so quoting
+    /// and metacharacters are not interpreted.
     pub fn from_env() -> Option<Self> {
         Self::parse(std::env::var_os(ENV_PAGER))
     }
 
     /// [`Pager::from_env`] with the environment value supplied explicitly.
     ///
-    /// `Some("")` (and any all-whitespace value) means "no pager": a user
-    /// who sets `PAGER=` has asked for plain output.
+    /// `Some("")` (and any all-whitespace value) means "no pager".
     pub fn parse(value: Option<OsString>) -> Option<Self> {
         let Some(value) = value else {
             return Some(Self::default_pager());
         };
-        // Splitting needs the value as text; a non-UTF-8 `$PAGER` is used
-        // verbatim as a program name instead of being silently ignored.
+        // A non-UTF-8 `$PAGER` is used verbatim as a program name.
         let Some(text) = value.to_str() else {
             return Some(Self {
                 program: value,
@@ -102,17 +89,12 @@ impl Pager {
 
 /// Write document text to stdout.
 ///
-/// `interactive` must already encode the dual-state decision: true only for
-/// a terminal stdout with neither `--json` nor `--raw`.
+/// `interactive` is true only for a terminal stdout with neither `--json`
+/// nor `--raw`. Otherwise the bytes go out verbatim. Interactive text goes
+/// through [`for_display`] and is paged when it does not fit on one screen.
 ///
-/// - `interactive == false`: the bytes go out VERBATIM. Nothing is added,
-///   removed or replaced, because this is the data path.
-/// - `interactive == true`: the text is prepared for display (see
-///   [`for_display`]) and paged when it does not fit on one screen.
-///
-/// A pager that cannot be started is a convenience failure, not a command
-/// failure: the content is written straight to stdout with a warning on
-/// stderr, and the exit code stays 0.
+/// If the pager fails, the content is written to stdout with a warning, and
+/// the exit code stays 0.
 pub fn write(text: &str, interactive: bool) -> Result<(), CliError> {
     if !interactive {
         return stdio::write_data(text);
@@ -146,21 +128,13 @@ pub fn write(text: &str, interactive: bool) -> Result<(), CliError> {
 /// Prepare document text for a terminal, returning it with the number of
 /// characters that had to be replaced.
 ///
-/// A document body is written by anyone who can edit the document, and a
-/// terminal treats some of those bytes as COMMANDS, not text: `ESC ] 52` sets
-/// the system clipboard, `ESC ] 8` makes any word a hyperlink to anywhere,
-/// and plenty of sequences move the cursor or repaint what is already on
-/// screen. None of that is markdown. On the display path every control
-/// character other than a newline is therefore replaced with U+FFFD, which
-/// keeps the text readable while making the substitution visible.
-///
-/// `\r` is dropped rather than replaced so that CRLF documents do not grow a
-/// replacement marker on every line, and `\t` is expanded to spaces so
-/// alignment survives without handing the terminal a control byte.
+/// Every control character other than a newline is replaced with U+FFFD,
+/// since a terminal treats some of them as commands (`ESC ] 52` sets the
+/// clipboard). `\r` is dropped so CRLF documents do not grow a marker on
+/// every line, and `\t` is expanded to spaces.
 ///
 /// Bidirectional and zero-width formatting characters are left alone: they
-/// are legitimate content in Arabic, Hebrew and Indic text, and unlike the
-/// C0/C1 ranges they do not instruct the terminal to do anything.
+/// are legitimate content in Arabic, Hebrew and Indic text.
 fn for_display(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
     let mut replaced = 0_usize;
@@ -169,11 +143,7 @@ fn for_display(text: &str) -> (String, usize) {
             '\n' => out.push('\n'),
             '\r' => {}
             '\t' => {
-                // The tab stop is a TERMINAL column, so the text before it
-                // has to be measured in columns too. Counting bytes puts
-                // the stop in the wrong place after any non-ASCII text: a
-                // CJK character is 3 bytes but 2 columns, a combining mark
-                // is 2 bytes and 0 columns.
+                // Tab stops are terminal columns, not bytes.
                 let line_start = out.rfind('\n').map_or(0, |index| index + 1);
                 let column = render::display_columns(&out[line_start..]);
                 let pad = TAB_WIDTH - (column % TAB_WIDTH);
@@ -187,8 +157,7 @@ fn for_display(text: &str) -> (String, usize) {
         }
     }
     if !out.is_empty() && !out.ends_with('\n') {
-        // Display only: the shell prompt must not resume mid-line. The
-        // verbatim path above never reaches this.
+        // So the shell prompt does not resume mid-line.
         out.push('\n');
     }
     (out, replaced)
@@ -196,24 +165,10 @@ fn for_display(text: &str) -> (String, usize) {
 
 /// Feed `text` to a pager on its stdin and wait for it to finish.
 ///
-/// Returns `Err` when the pager did not do its job, so the caller can fall
-/// back to writing the document to stdout.
-///
-/// The verdict is its EXIT STATUS, not how much it read. "How much it read"
-/// looks like the sharper test - a pager the user quit has consumed part of
-/// the document, one that never started has consumed none - but it cannot
-/// be measured from here: a small document disappears into the pipe buffer
-/// and every write "succeeds" whether or not anything on the other end ever
-/// looked at it. `PAGER=false` on a short document is indistinguishable
-/// from a pager that displayed it.
-///
-/// Status is unambiguous where it matters. Pagers exit 0 when the user
-/// quits (`less`, `more`, `bat`, `most` all do), and non-zero when they
-/// failed to run - so a non-zero status means the document may never have
-/// been shown. The cost of being wrong is bounded and asymmetric: falling
-/// back after a pager that did display the content prints it twice, which
-/// is untidy; NOT falling back loses the document entirely while exiting 0.
-/// The warning on the fallback path says which happened.
+/// Returns `Err` when the pager exited non-zero, so the caller can fall
+/// back to stdout. The exit status decides, because how much the pager read
+/// cannot be measured: a small document fits in the pipe buffer. Pagers
+/// exit 0 when the user quits.
 fn run(pager: &Pager, text: &str) -> Result<(), String> {
     let mut child = Command::new(&pager.program)
         .args(&pager.args)
@@ -221,8 +176,7 @@ fn run(pager: &Pager, text: &str) -> Result<(), String> {
         .spawn()
         .map_err(|error| format!("{}: {}", pager.program.to_string_lossy(), error.kind()))?;
     if let Some(mut stdin) = child.stdin.take() {
-        // A write failure here is expected when the user quits early: the
-        // pager closed the pipe. The status below is what decides.
+        // Fails when the user quits early; the status below decides.
         let _ = stdin.write_all(text.as_bytes());
         let _ = stdin.flush();
     }
@@ -242,29 +196,17 @@ fn run(pager: &Pager, text: &str) -> Result<(), String> {
 /// Whether `text` needs more than one screen of `height` rows at `width`
 /// columns.
 ///
-/// Counts SCREEN rows, not logical lines: a terminal wraps, so one 10,000
-/// column line occupies 125 rows of an 80-column window and a document made
-/// of one such line fills many screens. Counting `lines()` would call it a
-/// single row and dump it past the top of the scrollback - the exact case
-/// the pager exists for.
-///
-/// Width is measured in terminal columns via [`render::display_columns`], so
-/// CJK (two columns per character) and combining marks (zero) are counted
-/// the way the terminal counts them. Tabs have already been expanded by
-/// [`for_display`].
-///
-/// One row is reserved for the shell prompt that follows the output, so
-/// content exactly as tall as the terminal is still printed plainly.
+/// Counts wrapped screen rows, measured with [`render::display_columns`],
+/// not logical lines. Tabs have already been expanded by [`for_display`].
+/// One row is reserved for the shell prompt.
 pub fn exceeds_screen(text: &str, height: u16, width: u16) -> bool {
     let budget = usize::from(height).saturating_sub(1);
-    // A zero width is not a one-column terminal, it is an unknown one:
-    // treating it as 1 would page every document one character per row.
+    // A zero width is an unknown terminal, not a one-column one.
     let columns = usize::from(if width == 0 { FALLBACK_WIDTH } else { width });
     let mut rows = 0_usize;
     for line in text.lines() {
         rows += wrapped_rows(line, columns);
-        // Stop as soon as the answer is settled: a huge document must not
-        // cost a full measurement pass.
+        // Stop as soon as the answer is settled.
         if rows > budget {
             return true;
         }
@@ -307,8 +249,6 @@ mod tests {
         let pager = Pager::parse(None).unwrap();
         assert_eq!(pager.program, OsString::from("less"));
         assert!(pager.args.contains(&OsString::from("-F")));
-        // `-R` must NOT be passed: it would let `less` forward an escape
-        // sequence that slipped past the display filter to the terminal.
         assert!(
             !pager.args.contains(&OsString::from("-R")),
             "the default pager must not be told to forward ANSI sequences"
@@ -317,7 +257,6 @@ mod tests {
 
     #[test]
     fn empty_pager_disables_paging() {
-        // `PAGER=` is an explicit request for plain output.
         assert_eq!(Pager::parse(Some(OsString::from(""))), None);
         assert_eq!(Pager::parse(Some(OsString::from("   "))), None);
     }
@@ -331,8 +270,6 @@ mod tests {
 
     #[test]
     fn pager_metacharacters_are_not_interpreted() {
-        // No shell means `;` and `|` are just argument text, so a crafted
-        // $PAGER cannot chain a second command.
         let pager = Pager::parse(Some(OsString::from("less; rm -rf /"))).unwrap();
         assert_eq!(pager.program, OsString::from("less;"));
         assert_eq!(
@@ -371,8 +308,7 @@ mod tests {
 
     #[test]
     fn a_single_long_line_that_wraps_past_the_screen_needs_a_pager() {
-        // The regression this test exists for: one 10_000-column line is ONE
-        // logical line but 125 rows of an 80-column terminal.
+        // One logical line, 125 rows of an 80-column terminal.
         let text = "a".repeat(10_000);
         assert!(
             exceeds_screen(&text, 24, 80),
@@ -413,16 +349,13 @@ mod tests {
 
     #[test]
     fn an_unknown_terminal_width_falls_back_instead_of_dividing_by_zero() {
-        // Short content still fits, and a very long line still wraps: the
-        // fallback width is used, not a one-column terminal.
         assert!(!exceeds_screen("a", 24, 0));
         assert!(exceeds_screen(&"a".repeat(10_000), 24, 0));
     }
 
     #[test]
     fn display_text_replaces_terminal_control_sequences() {
-        // OSC 52 sets the system clipboard; OSC 8 forges a hyperlink. A
-        // document body must never be able to issue either.
+        // OSC 52 sets the system clipboard.
         let (display, replaced) = for_display("before\u{1b}]52;c;cGF5bG9hZA==\u{7}after");
         assert!(!display.contains('\u{1b}'), "ESC survived: {display:?}");
         assert!(!display.contains('\u{7}'), "BEL survived: {display:?}");
@@ -440,25 +373,19 @@ mod tests {
 
     #[test]
     fn tab_stops_are_measured_in_columns_not_bytes() {
-        // U+4E2D is 3 bytes but 2 columns, so the next tab stop is at
-        // column 8 and the tab must expand to 6 spaces. Counting bytes
-        // would produce 5 and put everything after it in the wrong column -
-        // and make the line measure as fitting the screen when it does not.
+        // U+4E2D is 3 bytes but 2 columns, so the tab expands to 6 spaces.
         let (display, _) = for_display("\u{4e2d}\tX\n");
         assert_eq!(display, "\u{4e2d}      X\n");
         assert_eq!(render::display_columns(display.trim_end()), 9);
 
-        // A combining mark adds no columns, so the stop is unchanged from
-        // the base letter alone.
+        // A combining mark adds no columns.
         let (display, _) = for_display("e\u{301}\tX\n");
         assert_eq!(display, "e\u{301}       X\n");
     }
 
     #[test]
     fn a_tab_after_wide_text_is_counted_when_measuring_the_screen() {
-        // End to end for the same bug: the line is 9 columns, so on an
-        // 8-column terminal it wraps onto a second row and, with one row
-        // reserved for the prompt, needs the pager.
+        // 9 columns wraps on an 8-column terminal, and one row is reserved.
         let (display, _) = for_display("\u{4e2d}\tX\n");
         assert!(exceeds_screen(&display, 2, 8));
     }
@@ -471,7 +398,6 @@ mod tests {
 
     #[test]
     fn display_text_drops_carriage_returns_without_marking_them() {
-        // A CRLF document must not grow a marker on every line.
         let (display, replaced) = for_display("a\r\nb\r\n");
         assert_eq!(display, "a\nb\n");
         assert_eq!(replaced, 0);
@@ -479,8 +405,6 @@ mod tests {
 
     #[test]
     fn display_text_leaves_bidi_and_zero_width_content_alone() {
-        // These are legitimate content in Arabic, Hebrew and Indic text and
-        // do not instruct the terminal to do anything.
         let raw = "\u{202b}\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{202c}\u{200d}\n";
         let (display, replaced) = for_display(raw);
         assert_eq!(display, raw);
@@ -497,7 +421,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn spawns_the_pager_with_content_on_stdin() {
-        // A pager receives the document on stdin, never as an argument.
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("captured");
         let pager = Pager {
@@ -525,8 +448,6 @@ mod tests {
     #[test]
     fn a_pager_that_fails_to_run_is_reported_so_the_document_is_not_lost() {
         // `PAGER=false` starts fine and exits 1 without showing anything.
-        // Treating that as success made the whole document vanish behind
-        // exit code 0.
         let pager = Pager {
             program: OsString::from("false"),
             args: Vec::new(),
@@ -539,9 +460,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pager_the_user_quit_early_is_normal_completion() {
-        // `head -1` takes one line and exits 0 while the writer still has
-        // data - the shape of quitting `less` with `q`. Exit 0, so no
-        // fallback and no duplicated output.
+        // `head -1` exits 0 while the writer still has data, like quitting
+        // `less` with `q`.
         let pager = Pager {
             program: OsString::from("sh"),
             args: vec![OsString::from("-c"), OsString::from("head -1 > /dev/null")],

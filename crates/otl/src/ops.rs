@@ -7,17 +7,12 @@
 //! 2. otherwise the built-in table `build.rs` compiled from the vendored
 //!    spec into the binary.
 //!
-//! Resolution is lazy and happens at most once per process: `otl --help`,
-//! `otl --version` and any clap usage error exit before an operation is
-//! ever looked up, so the startup budget pays nothing for the cache. When
-//! a table IS needed the cost is one `stat` plus one read and decode of a
-//! few hundred kilobytes - no OpenAPI document is parsed at run time, ever
-//! (the sole exception being the `spec sync` command itself).
+//! Resolution is lazy and happens at most once per process, so `--help`,
+//! `--version` and usage errors never touch the cache.
 //!
-//! A cache that cannot be used is DISCARDED, never repaired: the built-in
-//! table takes over and a one-line diagnostic on stderr says so, with the
-//! command that fixes it. Failing here would mean a damaged cache file
-//! bricks every command, which is exactly what must not happen.
+//! A cache that cannot be used is discarded, never repaired: the built-in
+//! table takes over and a one-line diagnostic on stderr says so, so a
+//! damaged cache file cannot break every command.
 
 use std::sync::OnceLock;
 
@@ -74,9 +69,8 @@ fn resolve() -> &'static [OpSpec] {
     match crate::spec::cache::load() {
         // No cache at all: the normal, silent case.
         Ok(None) => OPS,
-        // Leaked on purpose: the table lives as long as the process, and a
-        // `&'static` keeps every caller signature unchanged whether the
-        // operations came from the binary or from disk.
+        // Leaked: the table lives as long as the process, and callers get
+        // the same `&'static` whether it came from the binary or from disk.
         Ok(Some(cached)) => Box::leak(cached.ops.into_boxed_slice()),
         Err(error) => {
             let kind = if error.is_stale() {
