@@ -1,60 +1,16 @@
 //! `otl api describe <operation>` - one operation's whole contract.
 //!
-//! Everything printed here was already compiled into the binary (or into
-//! the synced cache) and is already used: the same facets drive the local
-//! validation `--no-validate` turns off, and the same response fields drive
-//! the table renderer's column ranking. This command opens them, it does
-//! not compute them - nothing is parsed, fetched or inferred, and no
-//! credential is read.
+//! It prints what is already compiled into the effective table
+//! ([`crate::ops::table`], the synced cache or the built-in one), the same
+//! table `api list` and the call path dispatch from. Nothing is parsed,
+//! fetched or inferred, and no credential is read.
 //!
-//! # It describes the EFFECTIVE table
-//!
-//! [`crate::ops::table`] resolves to the synced cache when one is usable
-//! and to the built-in table otherwise, and `api list` and the call path
-//! both dispatch from it. Describing anything else would hand a caller a
-//! contract that disagrees with what the next command does, which is the
-//! one failure a discovery command must not have. The `source` field says
-//! which of the two answered.
-//!
-//! # Text safety
-//!
-//! Summaries, parameter descriptions, formats and enumerated values are
-//! third-party text: they come from an OpenAPI document, and with `otl spec
-//! sync` that document need not be the vendored one. Both IR entry points
-//! already filter it - `spec_compile` SANITIZES display text (summaries and
-//! parameter descriptions: dangerous characters dropped, whitespace folded
-//! to one line, length capped) and REJECTS a document whose text with
-//! MEANING (parameter names, content types, formats, enumerated values)
-//! carries a dangerous character, and `crate::spec` applies the same
-//! `is_display_safe` test to every string of a cache it loads. So no control
-//! character, newline, `U+2028`/`U+2029`/`U+FEFF` or bidi override/isolate
-//! can be in the IR at all.
-//!
-//! That table is nonetheless a strict SUBSET of the one every rendering
-//! surface in this crate uses ([`crate::text::hazard`], the whole assigned
-//! `Cf` category): `U+200E`/`U+200F`/`U+061C`, the `U+206A..U+206F` block,
-//! `U+00AD`, `U+180E` and the `U+13430` block pass the compiler's test and
-//! fail this crate's. Two tables that disagree is exactly the defect
-//! `crate::text`'s module documentation is about, and the compiler cannot
-//! simply borrow the engine's table (it is a build dependency and must not
-//! pull `engine` into the host build). So every consumer closes the gap at
-//! its own sink - and every consumer does, which is worth stating because it
-//! was once written here as an open gap and is not one:
-//!
-//! - this module's human rendering, per value, with [`safe`];
-//! - this module's JSON, once, in [`to_json_text`];
-//! - `otl api`'s validation diagnostics, which quote enumerated values
-//!   ("allowed values are ..."), through `main`'s
-//!   `stdio::write_diagnostic_line`. Verified rather than assumed: a synced
-//!   document whose enum value carries `U+200F` and `U+206A` produces
-//!   `allowed values are: ok, bad`, with both stripped.
-//!
-//! `--json` is scrubbed here too, unlike a response payload. The exemption
-//! in [`crate::text`] covers ONE payload - the bytes a server sent, rendered
-//! by [`crate::render::render`], which have to round-trip. This object is
-//! not that: it is a document `otl` writes about a third-party spec, nothing
-//! round-trips it, and its intended reader is a program that will put the
-//! text in front of a language model.
+//! The IR text comes from a third-party OpenAPI document. The compiler and
+//! the cache loader already reject control characters, but their check is
+//! narrower than [`crate::text::hazard`], so every output here is scrubbed:
+//! the human form per value with [`safe`], the JSON once in
+//! [`to_json_text`]. Unlike a server payload, this JSON does not round-trip,
+//! so scrubbing it is safe.
 
 use serde_json::{json, Value};
 
@@ -76,52 +32,27 @@ pub(super) fn run(op: &OpSpec, mode: OutputMode) -> Result<(), CliError> {
     stdio::write_data_line(&text)
 }
 
-/// Serialize one of the two JSON documents this pair of commands authors.
+/// Serialize one of the two JSON documents `api list` and `api describe`
+/// author, scrubbed.
 ///
-/// [`render::render_json_scrubbed`], not `render_json`: this object is not
-/// a server response to round-trip, so the `--json` exemption documented in
-/// [`crate::text`] does not reach it. That call is also the ONLY place the
-/// JSON path scrubs - the builders below hand it raw IR text - because a
-/// sink holds for fields that do not exist yet, while a per-field call has
-/// to be remembered by whoever adds the next field.
+/// The only place the JSON path scrubs; the builders hand it raw IR text.
 pub(super) fn to_json_text(value: &Value) -> Result<String, CliError> {
     render::render_json_scrubbed(value)
         .map_err(|error| CliError::failure(anyhow::anyhow!("failed to render: {error}")))
 }
 
-/// Make one string from the compiled spec safe to write to the HUMAN
-/// rendering.
+/// Make one string from the compiled spec safe for the human rendering.
 ///
-/// The JSON path does not call this: it is scrubbed once, at
-/// [`to_json_text`]. This one is per value because the human form
-/// interleaves foreign text with layout, so there is no single string to
-/// scrub at the end.
-///
-/// [`stdio::scrub_terminal_controls`] rather than a filter of this module's
-/// own, deliberately: it matches exhaustively on [`crate::text::Hazard`],
-/// so a category added to that enum later has to be answered rather than
-/// silently forwarded, and reusing it means there is no fourth scrubbing
-/// policy to keep in step with the other three.
-///
-/// Its one exception - a newline survives, because a diagnostic legitimately
-/// spans lines - cannot apply to this input: `is_display_safe` rejects any
-/// control character at both IR entry points, so an IR string containing a
-/// newline does not exist. `no_ir_string_carries_a_newline` pins that, so
-/// the exception stays vacuous rather than becoming a hole.
-///
-/// No length cap either, and for the same kind of reason: the compiler caps
-/// every one of these strings already (200 characters for a summary, 256
-/// bytes for an enumerated value, 64 for a format, 128 for a name).
+/// The scrubber lets a newline through, but no IR string has one
+/// (`no_ir_string_carries_a_newline`). The compiler already caps lengths.
 pub(super) fn safe(raw: &str) -> String {
     stdio::scrub_terminal_controls(raw)
 }
 
 /// A string, or JSON `null` when the spec declared nothing.
 ///
-/// One rule for every optional string in this output: an absent facet is
-/// `null`, never `""`. The empty string would claim the spec said something
-/// and that it was empty. Scrubbing is [`to_json_text`]'s job, not this
-/// one's - every caller is building the JSON document.
+/// An absent facet is `null`, never `""`. Not scrubbed: [`to_json_text`]
+/// does that.
 pub(super) fn optional(raw: &str) -> Value {
     if raw.is_empty() {
         return Value::Null;
@@ -129,12 +60,8 @@ pub(super) fn optional(raw: &str) -> Value {
     Value::String(raw.to_string())
 }
 
-/// Stable wire name for a body mode.
-///
-/// Spelled out rather than derived from the enum so that the published
-/// string is this crate's decision: `engine` may rename a variant, and an
-/// exhaustive match makes a new one an error here instead of a silent new
-/// value in the output.
+/// Stable wire name for a body mode, spelled out so an `engine` rename
+/// cannot change the output.
 pub(super) fn body_mode_name(mode: BodyMode) -> &'static str {
     match mode {
         BodyMode::KeyValue => "key_value",
@@ -195,15 +122,9 @@ fn param_json(param: &ParamSpec) -> Value {
 
 /// One response field, in the source schema's own declaration order.
 ///
-/// `fields_omitted` is the difference between "this object has no
-/// properties" and "SOME of this object's properties are not listed here":
-/// a recursive model has no finite expansion, and a field at the depth
-/// limit stops there. Without the flag an agent reading `"fields": []` is
-/// told a path it can legitimately use does not exist.
-///
-/// Some, not all - it can be `true` on a field that also carries `fields`,
-/// which is what a recursive model with extra properties of its own looks
-/// like.
+/// `fields_omitted` means some of the object's properties are not listed,
+/// for a recursive model or a field at the depth limit. It can be `true`
+/// alongside a non-empty `fields`.
 fn field_json(field: &FieldSpec, fields: Vec<Value>) -> Value {
     json!({
         "name": field.name.as_ref(),
@@ -262,11 +183,8 @@ fn source() -> &'static str {
 /// The human form: a header block, then one aligned line per parameter and
 /// per response field.
 ///
-/// [`render::render_pairs`] does the layout for all three blocks because it
-/// is the one renderer here that does NOT truncate: a table cell stops at
-/// 40 columns, and a 40-column enumeration of allowed values would be a
-/// contract with some of the values missing. Every value has passed through
-/// [`safe`] before it gets here.
+/// [`render::render_pairs`] does the layout because, unlike a table, it
+/// does not truncate values.
 fn as_text(op: &OpSpec) -> String {
     let mut blocks = vec![render::render_pairs(&header(op))];
     blocks.push(block(
@@ -302,11 +220,8 @@ fn header(op: &OpSpec) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Whether a semver-stable command already covers this operation.
-///
-/// Present in both states and on every operation, including the ones with
-/// no curated command: "none" is the answer to a question a caller asked,
-/// and an absent row would read as a fact nobody checked.
+/// Whether a semver-stable command already covers this operation. Always
+/// present, with "none" when there is no such command.
 fn curated_note(op: &OpSpec) -> String {
     match curated::curated_command(&op.name) {
         Some(command) => format!("{command} (stable flags and output; prefer it)"),
@@ -325,12 +240,8 @@ fn source_note() -> String {
 /// Render one titled block, or say it is empty.
 ///
 /// Each row is a name, its facet line, and optionally the schema's prose.
-/// The prose becomes a SECOND pair with an EMPTY label, which
-/// [`render::render_pairs`] pads to the same width - so it lands under the
-/// facet line rather than extending it. Two reasons not to fold it in:
-/// a sentence appended to `string, optional, format=uuid` buries the facets
-/// a caller is scanning for, and prose is the one value here that can be
-/// 200 characters long.
+/// The prose is a second pair with an empty label, so it lands on its own
+/// line under the facets.
 fn block<'a>(title: &str, rows: impl Iterator<Item = (&'a str, String, String, u8)>) -> String {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for (name, line, prose, depth) in rows {
@@ -353,8 +264,6 @@ fn block<'a>(title: &str, rows: impl Iterator<Item = (&'a str, String, String, u
 }
 
 /// One parameter as `<type>, required|optional[, facet...]`.
-///
-/// The schema's prose is deliberately not folded in; see [`block`].
 fn param_line(param: &ParamSpec) -> String {
     let mut parts = vec![param.ty.to_string()];
     parts.push(
@@ -408,9 +317,6 @@ fn field_line(field: &FieldSpec) -> String {
         parts.push(container.to_string());
     }
     if field.children_omitted {
-        // Same reason as `fields_omitted` in the JSON: an object printed
-        // with nothing under it otherwise reads as an object with nothing
-        // in it.
         parts.push("nested fields not listed".to_string());
     }
     if field.nullable {
@@ -420,7 +326,7 @@ fn field_line(field: &FieldSpec) -> String {
         parts.push("read-only".to_string());
     }
     parts.extend(facets(&field.format, &[], None, None));
-    parts.into_iter().collect::<Vec<_>>().join(", ")
+    parts.join(", ")
 }
 
 /// Print a schema bound without the `.0` an integral `f64` would show.
@@ -506,9 +412,7 @@ mod tests {
         }
     }
 
-    /// The bounds and enumerations `--no-validate` turns off are exactly
-    /// what a caller needs before it can guess a value, so they have to be
-    /// reachable from here.
+    /// The bounds and enumerations `--no-validate` turns off are shown.
     #[test]
     fn numeric_bounds_and_enumerations_reach_the_output() {
         let mut bounded = 0;
@@ -571,14 +475,8 @@ mod tests {
         }
     }
 
-    /// The prose is the reason the IR went to schema version 6, and the
-    /// human form is where it does the most work: `documents.info` marks
-    /// NEITHER parameter required, and only the prose says that one of them
-    /// is nonetheless needed.
-    ///
-    /// Its own line, indented under the facets rather than appended to
-    /// them, which is the part that had no test at all until a mutation
-    /// (deleting the prose line) came back GREEN.
+    /// `documents.info` marks neither parameter required, and only the
+    /// prose says one is needed.
     #[test]
     fn the_human_form_carries_each_parameters_prose_on_its_own_line() {
         let spec = op("documents.info");
@@ -601,8 +499,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("no line of its own for {}: {text}", param.name));
             // Indented into the value column, not starting at the name.
             assert!(line.starts_with(' '), "{line:?}");
-            // And the facet line is still its own line, without the prose
-            // appended to it - which is what "on its own line" means.
+            // And the facet line does not carry the prose.
             let facets = text
                 .lines()
                 .find(|line| line.trim_start().starts_with(&format!("{} ", param.name)))
@@ -631,8 +528,8 @@ mod tests {
         assert!(text.contains(spec.content_type.as_ref()), "{text}");
     }
 
-    /// `--limit` is only meaningful where the operation paginates, and the
-    /// call path refuses it elsewhere, so the description has to say which.
+    /// The call path refuses `--limit` where an operation does not paginate,
+    /// so the description must agree.
     #[test]
     fn pagination_is_reported_and_agrees_with_the_call_path() {
         for spec in ops::table() {
@@ -643,20 +540,16 @@ mod tests {
         assert_eq!(as_map(op("documents.info"))["paginates"], false);
     }
 
-    /// Every string that leaves this module has been through [`safe`], in
-    /// both states. The whole compiled table is checked rather than one
-    /// operation, because the property has to hold for text nobody looked
-    /// at.
+    /// No string leaves this module with a hazard, in either state, across
+    /// the whole compiled table.
     #[test]
     fn no_string_reaches_stdout_carrying_a_hazard() {
         assert!(
             has_hazard("a\u{200f}b"),
             "the hazard table no longer covers U+200F; this test would be vacuous"
         );
-        // Line by line: both forms are multi-line by construction, and a
-        // newline is itself a `Hazard::Control`. The layout's own newlines
-        // are this module's, not the document's - what has to be free of
-        // hazards is every line between them.
+        // Line by line, since a newline is itself a hazard and the layout's
+        // own newlines are fine.
         for spec in ops::table() {
             let text = as_text(spec);
             let json = to_json_text(&as_json(spec)).expect("json");
@@ -666,10 +559,8 @@ mod tests {
         }
     }
 
-    /// [`safe`] uses the diagnostic scrubber, whose one exception is that a
-    /// newline survives. That exception is only harmless because no IR
-    /// string can contain one - which is a property of the compiler and the
-    /// cache loader, not of this module, so it is asserted here.
+    /// [`safe`] lets a newline through, which is harmless only because no IR
+    /// string contains one.
     #[test]
     fn no_ir_string_carries_a_newline() {
         for spec in ops::table() {
@@ -703,10 +594,7 @@ mod tests {
         assert!(cleaned.starts_with("before"), "{cleaned:?}");
         assert!(cleaned.contains("after"), "{cleaned:?}");
 
-        // The JSON path scrubs once, at the sink - so a builder that hands
-        // it raw text (which every builder here does, on purpose) is still
-        // safe. Asserted on the SERIALIZED form, since that is what reaches
-        // stdout: `optional` itself deliberately does not scrub any more.
+        // The JSON path scrubs once, at the sink, so `optional` does not.
         assert_eq!(optional(hostile), Value::String(hostile.to_string()));
         let rendered = to_json_text(&json!({ "summary": hostile })).expect("json");
         for line in rendered.lines() {

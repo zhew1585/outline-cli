@@ -1,15 +1,8 @@
-//! `otl collections list`.
+//! `otl collections`: list, create, update and delete.
 //!
-//! The list itself is auto-paginated, so a workspace with more collections
-//! than one page still comes back whole.
-//!
-//! The document count needs a word of explanation: Outline's collection
-//! object does NOT carry one (see the vendored spec's `Collection` schema),
-//! so it is derived by asking each collection for its document structure -
-//! one extra request per collection. That is worth it for the column the
-//! command exists to show, but it is also why `--no-counts` exists, and why
-//! `--json` prints the server's own rows untouched instead of inventing a
-//! field the API does not have.
+//! The list is auto-paginated. Outline's collection object has no document
+//! count, so the table derives one with an extra `collections.documents`
+//! request per collection; `--json` prints the server's rows untouched.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,10 +28,8 @@ const UNKNOWN_COUNT: &str = "?";
 /// Suffix marking a count that stopped at [`MAX_COUNTED_NODES`].
 const CAPPED_MARKER: &str = "+";
 
-/// Upper bound on the nodes counted for one collection.
-///
-/// The structure is server data walked as a tree; a bound keeps a
-/// pathological response from turning a list command into an endless walk.
+/// Upper bound on the nodes counted for one collection, so a pathological
+/// response cannot make the walk endless.
 const MAX_COUNTED_NODES: usize = 100_000;
 
 /// The curated columns, in display order. The count is filled in
@@ -220,8 +211,7 @@ fn list(cmd: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), C
         .unwrap_or_default();
     let collections = session.call_rows(LIST_OPERATION, &request, cmd.limit)?;
     if mode == OutputMode::Json {
-        // Raw server rows: no synthetic count field, so a script never sees
-        // a value the API cannot confirm.
+        // Raw server rows, with no synthetic count field.
         let payload = Value::Array(collections.items.clone());
         let rendered = render::render_json(&payload)
             .map_err(|error| CliError::failure(anyhow!("failed to render response: {error}")))?;
@@ -234,10 +224,8 @@ fn list(cmd: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), C
         };
         stdio::write_data_line(&table(&collections.items, &counts, cmd.no_counts))?;
     }
-    // "Auto-paginated to the end" is this command's whole promise (story
-    // 3.5). When the CLI's own page cap cut the listing instead, the rows
-    // still go to stdout but the exit code must not read as "here is every
-    // collection".
+    // When the page cap cut the listing, the rows are still printed but the
+    // exit code must not claim every collection was listed.
     match collections.incomplete() {
         Some(truncation) => Err(session::incomplete_error(
             "the collection listing",
@@ -320,12 +308,8 @@ fn table(collections: &[Value], counts: &Counts, no_counts: bool) -> String {
     render::render_columns(&fields::headers(COLUMNS), &rows)
 }
 
-/// The document-count cell for one collection.
-///
-/// Three distinguishable states, because presenting any of them as the
-/// others would be a lie: a number, `<n>+` when the walk stopped at the
-/// node cap (the count is a floor), and `?` when the structure could not be
-/// read at all.
+/// The document-count cell for one collection: a number, `<n>+` when the
+/// walk stopped at the node cap, or `?` when the structure could not be read.
 fn count_label(collection: &Value, counts: &Counts, no_counts: bool) -> String {
     if no_counts {
         return String::new();
@@ -342,10 +326,8 @@ fn count_label(collection: &Value, counts: &Counts, no_counts: bool) -> String {
 
 /// Count the documents in each collection.
 ///
-/// A collection whose structure cannot be read is left out of the map (its
-/// cell shows `?`); one unreadable collection must not fail the listing.
-/// Failures are summarized once rather than per collection, so a workspace
-/// with many private collections does not bury its own output.
+/// A collection whose structure cannot be read is left out of the map, so
+/// its cell shows `?`, and failures are summarized in one warning.
 fn document_counts(session: &Session, collections: &[Value]) -> Counts {
     let mut counts = Counts::default();
     let mut failed = 0_usize;
@@ -355,10 +337,8 @@ fn document_counts(session: &Session, collections: &[Value]) -> Counts {
         .filter_map(|collection| fields::string_at(collection, "/id"))
     {
         let args = [("id".to_string(), id.to_string())];
-        // An unrecognized shape counts as unreadable, not as zero. Both
-        // failure kinds are folded into `Option` here so the loop body stays
-        // one level deep; they are counted separately because the diagnostic
-        // below distinguishes them.
+        // An unrecognized shape counts as unreadable, not as zero. The two
+        // failure kinds are tallied separately for the warning below.
         let counted = match session.call_data(DOCUMENTS_OPERATION, &args) {
             Ok(structure) => count_nodes(&structure).ok_or(&mut unrecognized),
             Err(_) => Err(&mut failed),
@@ -400,20 +380,9 @@ struct NodeCount {
 }
 
 /// Count the nodes of a navigation tree, or `None` when the payload is not
-/// one.
+/// an array of nodes (unrecognized is not the same as empty).
 ///
-/// Walked with an explicit stack, not recursion: the depth of the tree is
-/// server-controlled and a recursive walk would be a stack-overflow away
-/// from an abort.
-///
-/// Two things are deliberately NOT reported as a count:
-///
-/// - a payload that is not an array of nodes (`null`, an object, an entry
-///   that is not a node). Such a response does not say the collection is
-///   empty, it says the structure could not be recognized - and `0` claims
-///   the first. Unrecognized becomes `?`, the same as an unreadable one.
-/// - a walk that hit the cap. Showing it as the exact count `100000` would
-///   be a wrong fact rather than a rounded one, so it is marked as a floor.
+/// Walked with an explicit stack because the tree depth is server-controlled.
 fn count_nodes(structure: &Value) -> Option<NodeCount> {
     let roots = structure.as_array()?;
     let mut stack: Vec<&Value> = roots.iter().collect();
@@ -425,16 +394,12 @@ fn count_nodes(structure: &Value) -> Option<NodeCount> {
                 capped: true,
             });
         }
-        // A node that is not an object is not a document: the shape is not
-        // what the spec describes, so no count can be claimed from it.
         if !node.is_object() {
             return None;
         }
         nodes += 1;
         if let Some(children) = node.get("children") {
-            // A `children` field that is not a list of nodes means the
-            // subtree cannot be walked. Treating it as a leaf would report
-            // an exact count that silently omits everything under it.
+            // Malformed `children` is unrecognized, not a leaf.
             stack.extend(children.as_array()?.iter());
         }
     }
@@ -471,8 +436,7 @@ mod tests {
 
     #[test]
     fn a_node_without_a_children_field_is_a_leaf() {
-        // Absent is different from malformed: a leaf legitimately has no
-        // `children` key at all.
+        // Absent is different from malformed.
         let structure = json!([{ "id": "a" }, { "id": "b", "children": [] }]);
         assert_eq!(count_nodes(&structure).map(|count| count.nodes), Some(2));
     }
@@ -486,8 +450,6 @@ mod tests {
 
     #[test]
     fn an_unrecognized_structure_is_not_a_count_of_zero() {
-        // These responses do not say the collection is empty; they say the
-        // shape was not understood. Reporting `0` would claim the first.
         for payload in [
             json!(null),
             json!({}),
@@ -497,8 +459,6 @@ mod tests {
             json!([null]),
             json!(["not a node"]),
             json!([{ "id": "a", "children": [null] }]),
-            // A `children` field of the wrong type: the subtree under it
-            // cannot be walked, so no exact count can be claimed.
             json!([{ "id": "a", "children": { "id": "b" } }]),
             json!([{ "id": "a", "children": "b" }]),
             json!([{ "id": "a", "children": 3 }]),
@@ -514,21 +474,15 @@ mod tests {
 
     #[test]
     fn a_deep_structure_does_not_overflow_the_stack() {
-        // A recursive counter would need one frame per level and abort here.
-        //
-        // The whole fixture lives on a thread with a big stack because
-        // serde_json's own `Drop` for a deeply nested `Value` is recursive:
-        // that is the TEST's problem, not the counter's, and the point of
-        // the test is that `count_nodes` needs no stack depth at all.
+        // The big stack is for serde_json's recursive `Drop` of the fixture,
+        // not for `count_nodes`.
         const DEPTH: usize = 100_000;
         const STACK: usize = 128 * 1024 * 1024;
 
         let counted = std::thread::Builder::new()
             .stack_size(STACK)
             .spawn(|| {
-                // Built by MOVING the child into its parent. `json!` on a
-                // non-literal expression goes through `to_value`, which
-                // deep-copies - that would make this loop quadratic.
+                // Moved into the parent: `json!` would deep-copy each level.
                 let mut node = json!({ "id": "leaf" });
                 for _ in 0..DEPTH {
                     let mut level = serde_json::Map::new();
@@ -543,8 +497,6 @@ mod tests {
             .expect("join");
         let counted = counted.expect("a deep array is countable");
         assert_eq!(counted.nodes, MAX_COUNTED_NODES);
-        // The cap must be VISIBLE: a capped walk reported as the exact
-        // number 100000 would be a wrong fact rather than a rounded one.
         assert!(counted.capped, "the node cap was not reported");
     }
 
@@ -591,8 +543,7 @@ mod tests {
             counted: HashMap::from([("6f1c-eng".to_string(), 12), ("8a2d-hr".to_string(), 0)]),
             capped: HashSet::new(),
         };
-        // Golden file: byte-for-byte, including alignment past a CJK name
-        // (whose display width is twice its character count).
+        // Golden file, including alignment past a double-width CJK name.
         assert_eq!(
             format!("{}\n", table(&collections, &counts, false)),
             include_str!("../../tests/golden/collections_list_table.txt")

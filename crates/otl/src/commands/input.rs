@@ -28,12 +28,9 @@ pub fn read_utf8(path: &Path, label: &str, limit: u64) -> Result<String, CliErro
     if metadata.is_file() && metadata.len() > limit {
         return Err(too_large());
     }
-    // Bytes first, then UTF-8. Reading straight into a `String` cannot tell
-    // "over the cap" from "not text": a file one byte past the limit whose
-    // last byte begins a multibyte character is cut mid-sequence, and the
-    // read fails as invalid data - so the user is told their file is not
-    // UTF-8 when the actual problem is its size. The bound is `take`, not
-    // the metadata check above, which is only a fast path.
+    // Bytes first, then UTF-8, so a file cut mid-character at the cap is
+    // reported as too large rather than as invalid UTF-8. `take` is the
+    // bound; the metadata check above is only a fast path.
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)

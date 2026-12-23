@@ -1,35 +1,14 @@
 //! `otl skill install` and `otl skill show` - the agent skill that ships
 //! with this binary.
 //!
-//! # Why the CLI carries a skill at all
+//! `build.rs` compiles the document in, so the skill an agent reads always
+//! matches the CLI it drives, and both commands work offline.
 //!
-//! An agent driving `otl` has to learn three things that no `--help` page
-//! puts in one place: which commands are stable, how to discover an
-//! operation's contract without calling it, and what to do about the
-//! environment when a command exits 2 or 4. The skill document is that one
-//! place, and shipping it inside the binary is what keeps it from drifting:
-//! the version an agent reads is the version of the CLI it is driving.
-//!
-//! # Nothing is fetched, nothing is discovered
-//!
-//! The document is compiled in by `build.rs`, exactly like the IR table, so
-//! `otl skill show` and `otl doctor`'s skill check work offline and on a
-//! machine with no spec, no credentials and no network. Installing is a
-//! local file copy into directories that already exist.
-//!
-//! # What "install" is allowed to overwrite
-//!
-//! Its own document, and nothing else. A copy this CLI wrote (recognized by
-//! the `name` in its frontmatter) is replaced, because that is what an
-//! upgrade is. Another skill's `SKILL.md` needs `--force`.
-//!
-//! Two things are refused whatever the flags say, because following either
-//! turns an install into a write somewhere else entirely: a document path
-//! that is not a regular file, and a `<skills dir>/<skill>` directory that
-//! is a symlink. The skills directory ABOVE that may be a symlink - it is
-//! the one the user named or the one an agent created, and pointing it at a
-//! dotfiles checkout is ordinary - so the line is drawn exactly where this
-//! command stops following the user and starts creating paths of its own.
+//! Install overwrites only its own document (recognized by the frontmatter
+//! `name`); another skill's `SKILL.md` needs `--force`. Refused whatever the
+//! flags say: a document path that is not a regular file, and a
+//! `<skills dir>/<skill>` directory that is a symlink. The skills directory
+//! itself may be a symlink, since the user or an agent chose it.
 
 mod targets;
 
@@ -91,10 +70,8 @@ pub struct InstallArgs {
 pub fn run(args: &SkillArgs, mode: OutputMode) -> Result<(), CliError> {
     match &args.command {
         SkillCommand::Install(install) => run_install(install, mode),
-        // Mode-independent on purpose: the document IS the payload, the way
-        // a completion script is, and wrapping markdown in a JSON string
-        // would make `otl skill show > SKILL.md` produce a file no agent
-        // can read.
+        // The document is the payload in every mode, so
+        // `otl skill show > SKILL.md` works.
         SkillCommand::Show => stdio::write_data(SKILL_MARKDOWN),
     }
 }
@@ -152,9 +129,7 @@ struct Outcome {
 
 /// Install into every resolved target, then report all of them.
 ///
-/// Every target is attempted before anything is reported: a machine with
-/// two agents installed should not learn about the second one's problem
-/// only after fixing the first's.
+/// Every target is attempted before anything is reported.
 fn run_install(args: &InstallArgs, mode: OutputMode) -> Result<(), CliError> {
     let targets = resolve(args.dir.as_deref());
     if targets.is_empty() {
@@ -229,36 +204,21 @@ fn plan(target: &Target, force: bool) -> Plan {
                 name.as_deref().unwrap_or("unnamed")
             ),
         },
-        // Not overridable by `--force`, deliberately: see the module note.
-        // The reason arrives complete, with the remedy that fits THAT case:
-        // "remove it by hand" is wrong advice for a `--dir` that names a
-        // file, and it was what a single appended suffix produced.
+        // Not overridable by `--force`; the reason carries its own remedy.
         Installed::Unusable { reason } => Plan::Refuse { reason },
     }
 }
 
 /// Write the document, replacing whatever is there in one step.
 ///
-/// A temporary file in the destination directory plus `persist` rather than
-/// a truncate-and-write: an agent reading the file while it is rewritten
-/// must never see half a document, and `persist` replaces the destination
-/// on Windows too, which `std::fs::rename` does not.
+/// A temporary file plus `persist`, so a reader never sees half a document;
+/// `persist` also replaces the destination on Windows, unlike
+/// `std::fs::rename`.
 fn write_document(target: &Target) -> std::io::Result<()> {
     let dir = target.dir();
-    // Re-checked here, not just in `inspect`: `create_dir_all` succeeds on a
-    // link that points at a directory, and everything after it would then
-    // write through that link.
-    //
-    // Narrow rather than closed, deliberately, and the reason is what is at
-    // stake. The credential store closes the same window properly, with
-    // identity checks on an open descriptor, because what it guards is a
-    // secret. Here the payload is a public document and the directory
-    // belongs to the user: anyone who can plant a link inside their agent's
-    // skills directory can already plant a MALICIOUS SKILL there, which is
-    // strictly worse than redirecting this write. So the check buys "not
-    // followed as a matter of course", which is what the module promises,
-    // and `openat` plumbing would buy nothing more against the attacker who
-    // matters.
+    // Re-checked here because `create_dir_all` succeeds on a link to a
+    // directory. The race window is left open: the document is public, and
+    // whoever can plant a link here can already plant a malicious skill.
     if std::fs::symlink_metadata(&dir).is_ok_and(|meta| targets::is_redirect(&meta)) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -272,10 +232,8 @@ fn write_document(target: &Target) -> std::io::Result<()> {
         .tempfile_in(&dir)?;
     file.write_all(SKILL_MARKDOWN.as_bytes())?;
     file.flush()?;
-    // The document is not a secret and an agent may run as a different
-    // process than the shell that installed it, so it gets ordinary
-    // document permissions rather than the 0600 a temporary file is made
-    // with. Credentials are the file that stays owner-only.
+    // Ordinary document permissions, not the temporary file's 0600: the
+    // document is public and an agent may run as another user.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -287,11 +245,8 @@ fn write_document(target: &Target) -> std::io::Result<()> {
 
 /// The exit code the run as a whole earns.
 ///
-/// A partial install is code 9 for the same reason a partial export is:
-/// what was written is real, and something asked for did not happen. Only
-/// when nothing at all was installed does the underlying failure's own code
-/// stand - a refusal is something to fix locally (2), a failed write is a
-/// failure (1).
+/// A partial install is code 9. When nothing was installed, a refusal is 2
+/// and a failed write is 1.
 fn verdict(outcomes: &[Outcome]) -> Result<(), CliError> {
     let failed: Vec<&Outcome> = outcomes
         .iter()
@@ -320,9 +275,7 @@ fn verdict(outcomes: &[Outcome]) -> Result<(), CliError> {
 /// Print what happened, in the resolved output mode.
 fn emit(outcomes: &[Outcome], mode: OutputMode) -> Result<(), CliError> {
     match mode {
-        // Scrubbed, not verbatim: this object is one `otl` authored, and it
-        // interpolates paths that came from the environment and a skill name
-        // that came from a file on disk.
+        // Scrubbed: authored, with paths and a skill name from outside.
         OutputMode::Json => {
             let text = render::render_json_scrubbed(&json(outcomes))
                 .map_err(|error| CliError::failure(anyhow!("failed to render: {error}")))?;

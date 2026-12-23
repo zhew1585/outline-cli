@@ -3,38 +3,12 @@
 //! Purely local: it reads the effective IR table ([`crate::ops`]) and
 //! touches neither configuration, credential nor network.
 //!
-//! # Dual state, and what the JSON form carries
-//!
-//! Both states describe the same table. The terminal gets one
-//! `name<TAB>summary` line per operation, which is what it has always
-//! printed; a pipe or `--json` gets an array of objects, which is what the
-//! CLI contract said it would get all along and did not.
-//!
-//! The JSON form carries `path`, `content_type`, `body_mode`, `callable`
-//! and `curated_command` beyond the two columns, and deliberately stops
-//! there:
-//!
-//! - `curated_command` names the semver-stable command that covers this
-//!   operation, or is null. It belongs in a triage list for the same reason
-//!   `callable` does: without it the list answers "how do I reach this
-//!   operation" with the unstable path, because the stable one is invisible
-//!   from here. See [`super::curated`].
-//!
-//! - `callable` has to be there, or the JSON would say LESS than the text:
-//!   the text flags operations the generic client cannot call, and a
-//!   consumer reading the structured form must not be the one that misses
-//!   it. The text also names the content type that makes an operation
-//!   uncallable, so `content_type` and `body_mode` come along for the same
-//!   reason - "not less than the text" is a rule about every fact in it,
-//!   not just the flag.
-//! - `path` is what an operation IS on the wire, and it is one short string.
-//! - parameters and response fields do NOT come along. Not for size alone
-//!   (the full contract of all 113 operations is roughly a hundred times
-//!   this payload) but because a PARTIAL contract is the more dangerous
-//!   object: a list of parameter names with no types, no facets and no
-//!   response shape reads like the answer while being a fragment of it.
-//!   Two steps - list to triage, `otl api describe` for the one operation
-//!   picked - keep every published contract complete.
+//! The terminal gets one `name<TAB>summary` line per operation; a pipe or
+//! `--json` gets an array of objects. Neither state may say less than the
+//! other, so the JSON carries `path`, `content_type`, `body_mode`, `callable`
+//! and `curated_command` (see [`super::curated`]). Parameters and response
+//! fields are left to `otl api describe`, because a partial contract reads
+//! like the whole one.
 
 use serde_json::{json, Value};
 
@@ -57,17 +31,13 @@ pub(super) fn run(mode: OutputMode) -> Result<(), CliError> {
     let table = ops::table();
     match mode {
         OutputMode::Json => stdio::write_data_line(&describe::to_json_text(&as_json(table))?),
-        // Never `print!` on the data path: a consumer that closes the pipe
-        // early (`otl api list | head -1`) must not turn into a panic.
         OutputMode::Table => stdio::write_data(&as_text(table)),
     }
 }
 
 /// One `name<TAB>summary` line per operation, newline-terminated.
 ///
-/// Every string that came out of the document is scrubbed on the way out;
-/// see [`describe::safe`] for why that is still needed after the compiler
-/// already validated it.
+/// Every string from the document is scrubbed with [`describe::safe`].
 fn as_text(table: &[OpSpec]) -> String {
     let mut out = String::new();
     for op in table {
@@ -81,9 +51,7 @@ fn as_text(table: &[OpSpec]) -> String {
             out.push_str(&describe::safe(&op.content_type));
             out.push(']');
         }
-        // The curated command is a literal from this binary, not spec text,
-        // so it needs no scrubbing - but it does need to be here, because
-        // the JSON carries it and neither state may say less than the other.
+        // A literal from this binary, so not scrubbed.
         if let Some(command) = curated::curated_command(&op.name) {
             out.push(' ');
             out.push_str(CURATED_MARKER);
@@ -177,9 +145,7 @@ mod tests {
                 .expect("flagged operation missing from json");
             assert_eq!(row["callable"], false, "{row}");
             assert_eq!(row["body_mode"], "unsupported", "{row}");
-            // The text names the content type that makes it uncallable, so
-            // the JSON has to carry it too - otherwise the structured form
-            // says "no" without saying why, which is less than the text.
+            // The text names the content type, so the JSON must too.
             let content_type = row["content_type"].as_str().unwrap_or_default();
             assert!(!content_type.is_empty(), "{row}");
             let line = text

@@ -226,10 +226,8 @@ fn list(args: &ListArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), 
     if args.offset > 0 {
         request.push(("offset".to_string(), args.offset.to_string()));
     }
-    // `--limit` is handed to the pagination layer, not applied afterwards:
-    // that is what makes it bound the number of requests as well as the
-    // number of rows, and it is what produces the documented "truncated
-    // because you asked" warning on stderr instead of a silent cut.
+    // `--limit` goes to the pagination layer so it bounds requests too, and
+    // the truncation warning comes from there.
     let rows = session.call_rows("comments.list", &request, args.limit)?;
     let incomplete = rows.incomplete().copied();
     let fetched = rows.items.len();
@@ -292,12 +290,9 @@ fn update(args: &UpdateArgs, mode: OutputMode, overrides: &Overrides) -> Result<
 
 /// Resolve or reopen the thread, if that was asked for.
 ///
-/// `content` is the result of the content change that has ALREADY been sent,
-/// when there was one. That is what makes the failure path a partial result
-/// rather than a failure: the new content is committed on the server, so
-/// reporting a wholesale failure would both hide a change the user made and
-/// invite a retry that applies it twice. The content is printed, and the
-/// error carries code 9 - "what you got is real, and some of it is missing".
+/// `content` is the result of a content change already committed, if any.
+/// When the status change then fails, that content is printed and the error
+/// is a partial result (exit 9), so a retry does not apply the edit twice.
 fn apply_status_change(
     session: &Session,
     args: &UpdateArgs,
@@ -375,13 +370,8 @@ fn matches_parent(comment: &Value, parent: Option<&str>) -> bool {
 
 /// How many rows each local filter removed, and how to say so.
 ///
-/// `--limit` is counted by the pagination layer, which sees SERVER rows,
-/// while these filters run afterwards - so without a note the stderr
-/// warning says "truncated after N items" while stdout shows fewer, and the
-/// two numbers cannot be reconciled. The counts are kept apart because the
-/// note names the filter responsible: an earlier version blamed `--status`
-/// for every drop, and printed that even when `--status` was not given and
-/// the parent filter had done it.
+/// `--limit` counts server rows, so the note explains why stdout shows
+/// fewer. The counts are kept apart so the note names the responsible filter.
 #[derive(Default)]
 struct Dropped {
     parent: usize,
@@ -465,10 +455,7 @@ mod tests {
         ));
     }
 
-    /// The note names the filter that actually dropped rows. Blaming
-    /// `--status` for a `--parent` drop was reproducible: it printed
-    /// "dropped by the local --status filter" on a run with no `--status`
-    /// at all.
+    /// The note names the filter that actually dropped rows.
     #[test]
     fn the_note_names_the_filter_that_dropped_the_rows() {
         let parent_only = Dropped {

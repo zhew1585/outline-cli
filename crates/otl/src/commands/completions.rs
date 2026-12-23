@@ -1,47 +1,25 @@
 //! `otl completions <shell>` - print a shell completion script.
 //!
-//! The script is generated from the same clap command tree the binary parses
-//! with, augmented with the operation names from the compiled IR table, so
-//! nothing it offers can drift from what the binary can actually call.
+//! The script is generated from the clap command tree the binary parses with,
+//! plus the operation names from the compiled IR table. Those are added to a
+//! clone of the command, so the real parser still accepts any name and
+//! reports an unknown one with `otl`'s own error and `otl api list` hint.
 //!
 //! Subcommands and flag names complete in every supported shell. `otl api`
-//! OPERATION names complete in bash, zsh, fish only - see the per-shell
-//! coverage note below, and [`completes_operation_names`], which is the
-//! single source the generated scripts, the CLI help and the tests all read.
+//! operation names complete in bash, zsh, fish only, as
+//! [`completes_operation_names`] says; each script states its own coverage
+//! in a header comment.
 //!
-//! The augmentation is applied to a CLONE of the command used for generation
-//! only: the real parser keeps accepting any operation name so that an
-//! unknown one still produces `otl`'s own error message (with the
-//! `otl api list` hint) instead of a clap usage error.
-//!
-//! Output is pipe-safe: the script goes to stdout, everything else to
-//! stderr, and no `print!` is used (a closed pipe must not panic).
-//!
-//! Candidate text is CONSTRAINED, not trusted: every operation name is
-//! checked against [`is_safe_operation_name`] before it is written into a
-//! script, and every description has its control characters stripped. The
-//! generated file is executable shell code, so a name carrying a quote,
-//! `$(...)`, a backtick or a newline would be command substitution or quote
-//! escape at completion time. The vendored spec is validated at build time
-//! (`build.rs` rejects such an operation name outright), but a name reaching
-//! the IR through a future `spec sync` cache would not be, and a filter here
-//! is the last line before the text is executable.
-//!
-//! Per-shell coverage of the operation names is bounded by what the upstream
-//! generators can express, and each script states its own coverage in a
-//! header comment so an installed file is self-describing:
+//! The script is executable shell code, so every operation name must pass
+//! [`is_safe_operation_name`] and descriptions are stripped of terminal
+//! hazards. `build.rs` validates the vendored spec, but a name from a
+//! `spec sync` cache would reach the IR unchecked.
 //!
 //! - bash, zsh: candidates for positional arguments are emitted natively.
-//! - fish: the generator "currently only supports named options
-//!   (-o/--option), not positional arguments" (its own doc comment), so the
-//!   operation candidates are appended as plain `complete` rules that reuse
-//!   the generator's condition helper.
+//! - fish: the generator only supports named options, so the operation
+//!   candidates are appended as plain `complete` rules.
 //! - powershell, elvish: those generators emit flags and subcommands only,
-//!   for any positional value (they do not complete `otl completions
-//!   <shell>` either). Subcommands and flags complete; operation names do
-//!   not. Splicing candidates into their nested script structures would mean
-//!   hand-writing shell code in two more dialects - the exact hazard the
-//!   paragraph above is about - so the gap is reported instead.
+//!   and operation names are not completed.
 
 use std::fmt::Write as _;
 
@@ -58,13 +36,8 @@ use crate::stdio;
 const API_SUBCOMMAND: &str = "api";
 /// Id of that subcommand's operation positional.
 const OPERATION_ARG: &str = "operation";
-/// The reserved operation names, with the summary shells that display one
-/// will show. They complete alongside the real names, because from the
-/// caller's side they are three things you can type in the same position.
-///
-/// The names come from `commands::api` rather than being spelled again
-/// here: a copy would let the completion script offer a word the parser no
-/// longer honours, or - worse - stop offering one it does.
+/// The reserved operation names and their summaries, completed alongside the
+/// real names. The names come from `commands::api` so the two cannot drift.
 const RESERVED_OPERATIONS: &[(&str, &str)] = &[
     (super::api::LIST_OPERATION, "List every callable operation"),
     (
@@ -118,16 +91,10 @@ pub fn run(cmd: &CompletionsArgs, root: Command) -> Result<(), CliError> {
 /// Add the coverage notice without displacing a line the shell requires
 /// first.
 ///
-/// zsh's `compinit` scans `$fpath` and reads only the FIRST line of each
-/// `_*` file, looking for the `#compdef` tag `clap_complete` emits there.
-/// A comment above it is not a comment as far as zsh is concerned - it is
-/// the absence of a tag, and the completion is silently never registered,
-/// which is exactly what the documented `otl completions zsh > ~/.zfunc/_otl`
-/// install produced. The notice therefore goes after that line, and
-/// `the_zsh_script_starts_with_the_compdef_tag` pins the ordering.
-///
-/// No other supported shell reserves its first line, so they keep the notice
-/// at the top where it is most visible.
+/// zsh's `compinit` reads only the first line of each `_*` file for the
+/// `#compdef` tag, so the notice goes after it there
+/// (`the_zsh_script_starts_with_the_compdef_tag`). Other shells get it at the
+/// top.
 fn with_coverage_notice(shell: Shell, name: &str, generated: &str) -> String {
     let notice = coverage_notice(shell, name);
     let Some(reserved) = reserved_first_line(shell, generated) else {
@@ -143,9 +110,8 @@ fn with_coverage_notice(shell: Shell, name: &str, generated: &str) -> String {
 /// The line this shell requires to come first, if it has one and the
 /// generator actually emitted it.
 ///
-/// Returns `None` when the expectation does not hold, so an upstream change
-/// degrades to the old layout rather than corrupting the script by splitting
-/// it at the wrong place.
+/// `None` when the generator did not emit it, so the notice goes on top
+/// rather than splitting the script at the wrong place.
 fn reserved_first_line(shell: Shell, generated: &str) -> Option<&str> {
     if shell != Shell::Zsh {
         return None;
@@ -171,17 +137,13 @@ fn coverage_notice(shell: Shell, name: &str) -> String {
 }
 
 /// Whether this shell's generated script carries the operation names.
-///
-/// Public so the surface can be asserted in tests and reported by the
-/// command's own help rather than only documented in prose.
 pub fn completes_operation_names(shell: Shell) -> bool {
     matches!(shell, Shell::Bash | Shell::Zsh | Shell::Fish)
 }
 
 /// Operation names offered as completion candidates, with their summaries.
 ///
-/// Names that are not [`is_safe_operation_name`] are dropped: a candidate
-/// that cannot be written safely is worth less than a script that misbehaves.
+/// Names that are not [`is_safe_operation_name`] are dropped.
 fn operation_candidates() -> impl Iterator<Item = (&'static str, &'static str)> {
     RESERVED_OPERATIONS
         .iter()
@@ -196,12 +158,8 @@ fn operation_candidates() -> impl Iterator<Item = (&'static str, &'static str)> 
 
 /// Whether an operation name is safe to write into generated shell code.
 ///
-/// The allowed set is exactly what an RPC operation name needs -
-/// `resource.method`, with `-` and `_` tolerated - so nothing that any of
-/// the five shells treats specially can appear: no quote, backslash,
-/// backtick, `$`, parenthesis, brace, bracket, semicolon, pipe, redirect,
-/// glob, whitespace or control character. Enforced as an allow-list, because
-/// a deny-list would have to be right about five dialects at once.
+/// An allow-list of ASCII alphanumerics, `.`, `_` and `-`: enough for
+/// `resource.method`, and nothing any of the five shells treats specially.
 pub fn is_safe_operation_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_DESCRIPTION_CHARS
@@ -213,11 +171,9 @@ pub fn is_safe_operation_name(name: &str) -> bool {
 /// `complete` rules adding the IR operation names to fish's `otl api`
 /// candidates.
 ///
-/// The fish generator emits nothing for positional arguments, so the rules
-/// are appended here, reusing the condition helper the generator itself
-/// defined. If that helper is ever renamed upstream, nothing is appended:
-/// a rule whose condition never fires would be worse than none, and the
-/// completion tests assert the rules are present, so the change surfaces.
+/// The rules reuse the condition helper the fish generator defined. If that
+/// helper is renamed upstream, nothing is appended, and the completion tests
+/// fail because the rules are missing.
 fn fish_operation_rules(script: &str, name: &str) -> String {
     // Same escaping rule the fish generator applies to command names.
     let condition = format!(
@@ -243,12 +199,8 @@ fn fish_operation_rules(script: &str, name: &str) -> String {
 
 /// Escape a description for a fish single-quoted string.
 ///
-/// Backslash and quote are escaped as fish requires, and every character
-/// [`crate::text::hazard`] flags is dropped: a summary comes from the spec,
-/// and an ESC byte surviving into a completion description would be an escape
-/// sequence the terminal renders when the candidate is displayed - as would a
-/// bidi override, for exactly the same reason. The length is capped as a table
-/// cell's is.
+/// Backslash and quote are escaped as fish requires, every character
+/// [`crate::text::hazard`] flags is dropped, and the length is capped.
 fn fish_escape(text: &str) -> String {
     text.chars()
         .filter(|c| crate::text::hazard(*c).is_none())
@@ -264,9 +216,7 @@ fn fish_escape(text: &str) -> String {
 /// Attach the IR's operation names to `api`'s operation positional, so the
 /// generated script offers them as completion candidates.
 ///
-/// Returns the command unchanged when the expected argument is absent, so a
-/// future command-tree change degrades to fewer candidates rather than a
-/// panic.
+/// Returns the command unchanged when the expected argument is absent.
 fn with_ir_operations(root: Command) -> Command {
     if root
         .find_subcommand(API_SUBCOMMAND)
@@ -288,10 +238,8 @@ fn with_ir_operations(root: Command) -> Command {
             if arg.get_id() != OPERATION_ARG {
                 return arg;
             }
-            // Not `hide_possible_values`: that flag also removes the values
-            // from the generated script, which is the whole point here. The
-            // real command tree is untouched, so `otl api --help` stays
-            // free of the operation dump.
+            // Not `hide_possible_values`, which also drops the values from
+            // the generated script. The real tree keeps `--help` clean.
             arg.value_parser(PossibleValuesParser::new(candidates.clone()))
         })
     })

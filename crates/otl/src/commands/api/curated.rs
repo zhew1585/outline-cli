@@ -1,33 +1,14 @@
 //! Which curated command covers which operation.
 //!
-//! # Why this table exists
+//! `otl api list --json` carries this reverse index as `curated_command`, so
+//! a caller sees the semver-stable command before reaching for the unstable
+//! `otl api` path. An entry is the primary subject of a curated command, not
+//! every operation it touches; where a flag selects the operation, the flag
+//! is part of the entry (`otl docs delete --archive`).
 //!
-//! `otl api list` names 116 operations. `otl` also ships around two dozen
-//! curated commands whose flags and output are a semver contract, while
-//! `otl api` output is explicitly unstable. Nothing in `api list` said which
-//! of the 116 already had a stable front door, so the natural reading of a
-//! long list of operations was "call the operation" - the less stable of the
-//! two paths, chosen because the more stable one was invisible.
-//!
-//! This is the reverse index. `otl api list --json` carries it as
-//! `curated_command`: a string naming the command to prefer, or null when
-//! `otl api` really is the only way in.
-//!
-//! # What belongs here
-//!
-//! The PRIMARY subject of a curated command, not every operation it happens
-//! to touch. `otl docs search` also calls `collections.list` to label a
-//! table column, and `otl collections list` calls `collections.documents`
-//! to count rows; neither makes those commands the way to reach those
-//! operations. Where a flag is what selects the operation, the flag is part
-//! of the answer - `documents.archive` is `otl docs delete --archive`, not
-//! `otl docs delete`.
-//!
-//! `tests/curated_index.rs` holds this to three rules: every operation named
-//! here exists in the table this binary dispatches from, every command named
-//! here exists in the command tree, and every operation a curated command's
-//! own `--help` names appears here somewhere. The third is the one that
-//! catches a new curated command whose author forgot this file.
+//! `tests/curated_index.rs` checks that every operation and command named
+//! here exists, and that every operation a curated command's `--help` names
+//! appears here.
 
 /// Operation name -> the curated command to prefer for it.
 ///
