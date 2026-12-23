@@ -15,14 +15,16 @@ Two ways to reach the API, and the difference matters:
 
 ## Install
 
-**macOS only, for now.** Linux and Windows are not built or tested at the moment.
+**macOS and Linux x86_64.**
+The Linux binary is statically linked against musl, so it runs on any x86_64 distribution whatever its glibc.
+Linux aarch64 and Windows are not built.
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://github.com/zhew1585/outline-cli/releases/latest/download/outline-cli-installer.sh | sh
 ```
 
-The script detects your Apple target, unpacks `otl` into `~/.local/bin`, and adds that directory to `PATH` via your shell profiles unless it is already there.
+The script detects your OS and CPU, unpacks `otl` into `~/.local/bin`, and adds that directory to `PATH` via your shell profiles unless it is already there.
 No sudo, no package manager, nothing installed outside your home directory.
 Set `OUTLINE_CLI_INSTALL_DIR` to install elsewhere, or `OUTLINE_CLI_NO_MODIFY_PATH=1` to leave shell profiles alone.
 

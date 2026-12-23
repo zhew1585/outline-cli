@@ -319,8 +319,8 @@ pub fn is_redirect(meta: &std::fs::Metadata) -> bool {
 /// early-return form that made the Unix side read oddly.
 ///
 /// What is NOT verified here, stated rather than left to be discovered:
-/// this branch is type-checked and linted for Windows and never RUN. Only
-/// macOS ships today, no test plants a junction, and the behaviour rests on
+/// this branch is type-checked and linted for Windows and never RUN.
+/// Windows does not ship, no test plants a junction, and the behaviour rests on
 /// `symlink_metadata` surfacing the reparse attribute rather than resolving
 /// the junction - which is documented Windows behaviour, not something this
 /// repository has measured. The Unix half of [`is_redirect`] is covered by
