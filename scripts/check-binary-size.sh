@@ -14,7 +14,9 @@
 #     today. Tight enough that one fat dependency fails the build, loose
 #     enough that a toolchain bump does not.
 #   * the SIZE CEILING of 5,000,000 bytes, applied to every target. This is
-#     the promise, not a regression signal.
+#     the promise, not a regression signal. For x86_64-unknown-linux-musl it
+#     is also the binding gate: 8% above that target's measurement is past
+#     the promise, so its budget row is the ceiling itself.
 #
 # ---------------------------------------------------------------------------
 # Why the budget is per target
@@ -25,10 +27,11 @@
 # regressed at all. A single number is simultaneously too loose for the
 # smallest target and wrong for the largest, so budgets are per target.
 #
-# Only macOS ships today, so both budgets below are measured on
-# this machine and nothing is extrapolated. The former musl and msvc rows are
-# gone with their targets. What is worth keeping from that episode, because
-# whoever re-adds a platform will need it, is that targets are NOT
+# Every budget below is measured and nothing is extrapolated. The former
+# msvc row is gone with its target; the musl row was dropped with it in
+# 2026-08 and re-measured from scratch when Linux returned in 2026-12. What
+# is worth keeping from that episode, because whoever re-adds a platform
+# will need it, is that targets are NOT
 # interchangeable and the differences are inherent rather than trimmable
 # (measured 2026-08, `--profile dist`, dist's own RUSTFLAGS):
 #
@@ -63,21 +66,30 @@
 #   target                        measured     budget    of budget
 #   aarch64-apple-darwin         3,782,224  4,080,000        93%
 #   x86_64-apple-darwin          4,369,768  4,720,000        93%
+#   x86_64-unknown-linux-musl    4,961,552  5,000,000        99%   (2026-12)
 #
-# Both built locally - the x86_64 one cross-compiled on an arm64 host, which
-# works because Apple's toolchain targets both slices. Every shipped target is
-# therefore measurable without CI, which was not true while musl shipped: that
-# figure came only from a CI leg, and the extrapolation standing in for it
-# locally was wrong by 0.74 MB. No number here is an extrapolation.
+# The Apple pair built locally - the x86_64 one cross-compiled on an arm64
+# host, which works because Apple's toolchain targets both slices. The musl
+# figure was measured with rustc 1.100.1 and dist's musl RUSTFLAGS in an
+# ubuntu:22.04 container (gcc 11.4), the image the generated release.yml
+# builds that target on; a Debian container with a newer gcc measured
+# 4,936,960 B, so the musl size moves with the C compiler and the CI leg
+# runs on the release image. Every shipped target is therefore measurable
+# without CI, which was not true the first time musl shipped: that figure
+# came only from a CI leg, and the extrapolation standing in for it locally
+# was wrong by 0.74 MB. No number here is an extrapolation.
 #
-# The two figures are the LARGER of the local and CI measurements, which
+# The two Apple figures are the LARGER of the local and CI measurements, which
 # differ slightly (aarch64: 3,782,224 local vs 3,781,984 CI; x86_64: 4,363,264
 # local vs 4,369,768 CI, a 0.15% toolchain difference). CI is what gates, so
 # budgeting off the smaller number would put the gate a hair under what it
 # measures.
 #
-# Budgets sit ~8% above measurement, which is why both read the same 93% - the
-# gate is equally strict on each, the point of splitting it.
+# The Apple budgets sit ~8% above measurement, which is why both read the same
+# 93% - the gate is equally strict on each, the point of splitting it. The
+# musl budget cannot: 8% above 4,961,552 B is past the promise, so its row is
+# the 5,000,000 B ceiling and it reads 99%, which also means its build log
+# carries the 95% warning on every run until the binary shrinks.
 #
 # ---------------------------------------------------------------------------
 # Why this table was 284 KB stale, and what to do about it
@@ -96,23 +108,28 @@
 # HEADROOM AGAINST THE PROMISE, stated plainly because it is the number a
 # future maintainer needs and it should not have to be recomputed:
 #
-#   x86_64-apple-darwin is the largest artifact we ship, at 4,369,768 B.
+#   x86_64-unknown-linux-musl is the largest artifact we ship, at 4,961,552 B.
 #   The promise is ~5 MB = 5,000,000 B.
-#   Remaining headroom: 630,232 B (12.6%).
+#   Remaining headroom: 38,448 B (0.8%).
 #
-# That room is shrinking and the trend is worth naming rather than rediscovering:
-# it was 992,288 B (19.8%) at the previous measurement, so ~362 KB of it went in
-# one stretch of development. Note also that this target's BUDGET (4,720,000) is
-# now only 280,000 B under the size ceiling - the ~8% regression margin has
-# nearly caught up with the promise, and once it passes, the ceiling rather than
-# the budget becomes the binding gate. Before raising this row again, consider
-# whether the growth should be paid back instead.
+# For this target the ceiling, not a regression budget, is the binding gate,
+# and 38 KB is about one feature's worth (section editing added 33 KB). Any
+# growth here is a product decision about the promise, not a row to raise.
 #
-# For contrast, so nobody carries over the old caution about a target we no
-# longer ship: while x86_64-unknown-linux-musl shipped it was the binding target
-# at 4,556,160 B, leaving ~443,840 B (8.9%). If Linux or Windows returns, the
-# binding target and this number change with it - re-measure rather than
-# assuming this figure still holds.
+# The largest Apple artifact, x86_64-apple-darwin at 4,369,768 B, has 630,232 B
+# (12.6%). That room is shrinking and the trend is worth naming rather than
+# rediscovering: it was 992,288 B (19.8%) at the previous measurement, so
+# ~362 KB of it went in one stretch of development. Note also that this
+# target's BUDGET (4,720,000) is now only 280,000 B under the size ceiling -
+# the ~8% regression margin has nearly caught up with the promise, and once it
+# passes, the ceiling rather than the budget becomes the binding gate. Before
+# raising this row again, consider whether the growth should be paid back
+# instead.
+#
+# History, so the old figure is not mistaken for the current one: when
+# x86_64-unknown-linux-musl last shipped (until 2026-08) it measured
+# 4,556,160 B, leaving ~443,840 B (8.9%). It returned ~405 KB larger, code
+# and toolchain changes together.
 #
 # Raising any budget is a deliberate act: update the measurement in the table
 # in the same commit, and say which dependency bought the space.
@@ -164,6 +181,7 @@ budget_for_target() {
     case "$1" in
         aarch64-apple-darwin) echo 4080000 ;;
         x86_64-apple-darwin) echo 4720000 ;;
+        x86_64-unknown-linux-musl) echo 5000000 ;;
         *) echo "" ;;
     esac
 }

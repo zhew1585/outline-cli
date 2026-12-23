@@ -26,6 +26,9 @@ use std::sync::OnceLock;
 
 use tempfile::TempDir;
 
+mod build_dir;
+use build_dir::{dependency_dirs, dependency_search_args, rlib_candidates};
+
 /// Source text that must NOT compile against the public API, with the reason.
 const FORGERY_ATTEMPTS: &[(&str, &str)] = &[
     (
@@ -129,27 +132,14 @@ fn compile_against_otl(source: &str) -> Option<String> {
     let src = dir.path().join("probe.rs");
     std::fs::write(&src, source).unwrap();
 
-    // The rlib and its dependencies, as cargo just built them for this test.
-    let deps = std::path::Path::new(env!("CARGO_BIN_EXE_otl"))
-        .parent()
-        .unwrap()
-        .join("deps");
     let output = std::process::Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .arg("--version")
         .output();
     assert!(output.is_ok(), "cargo must be available");
 
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    let otl_rlib = std::fs::read_dir(&deps)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("libotl-") && n.ends_with(".rlib"))
-        })
-        .max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())?;
+    // The rlib cargo just built for this test, newest first.
+    let otl_rlib = rlib_candidates("libotl-").swap_remove(0);
 
     // `--emit=metadata`: the question is whether this TYPE-CHECKS, and a
     // privacy violation is a compile error, so linking answers nothing.
@@ -166,8 +156,7 @@ fn compile_against_otl(source: &str) -> Option<String> {
         .arg("--emit=metadata")
         .arg("--extern")
         .arg(format!("otl={}", otl_rlib.display()))
-        .arg("-L")
-        .arg(format!("dependency={}", deps.display()))
+        .args(dependency_search_args())
         .arg("--out-dir")
         .arg(dir.path())
         .output()
@@ -329,7 +318,7 @@ fn compile_config_tree(dir: &TempDir) -> Option<String> {
 
 /// The `--extern` arguments that make the copied tree compile.
 ///
-/// `target/debug/deps` can hold SEVERAL rlibs for one crate name: a
+/// The dependency directories can hold SEVERAL rlibs for one crate name: a
 /// dependency built for the host (for a build script) and the same
 /// dependency built for the target both live there, and nothing in the file
 /// name tells them apart. "Newest wins" is therefore a lottery that any
@@ -360,12 +349,13 @@ fn resolved_externs() -> &'static [String] {
             }
             assert!(
                 attempt + 1 < MAX_EXTERN_ATTEMPTS,
-                "no combination of dependency rlibs in target/debug/deps \
+                "no combination of dependency rlibs in {:?} \
                  compiles the config tree after {MAX_EXTERN_ATTEMPTS} \
-                 attempts; run `cargo build --tests` and try again"
+                 attempts; run `cargo build --tests` and try again",
+                dependency_dirs()
             );
         }
-        panic!("no dependency rlibs found in target/debug/deps");
+        panic!("no dependency rlibs found in {:?}", dependency_dirs());
     })
 }
 
@@ -378,42 +368,8 @@ const DEPENDENCIES: &[(&str, &str)] = &[
 ];
 
 /// Cap on how many rlib combinations are tried before giving up, so a
-/// deps directory full of stale artifacts fails fast instead of grinding.
+/// build dir full of stale artifacts fails fast instead of grinding.
 const MAX_EXTERN_ATTEMPTS: usize = 16;
-
-fn deps_dir() -> PathBuf {
-    Path::new(env!("CARGO_BIN_EXE_otl"))
-        .parent()
-        .unwrap()
-        .join("deps")
-}
-
-/// Every rlib matching `prefix`, newest first.
-fn rlib_candidates(prefix: &str) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(deps_dir())
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".rlib"))
-        })
-        .collect();
-    found.sort_by_key(|path| {
-        std::cmp::Reverse(
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .ok(),
-        )
-    });
-    assert!(
-        !found.is_empty(),
-        "no {prefix}*.rlib in {}",
-        deps_dir().display()
-    );
-    found
-}
 
 /// Combinations of one candidate per dependency, newest-first, capped.
 fn combinations(candidates: &[Vec<String>]) -> Vec<Vec<String>> {
@@ -444,8 +400,7 @@ fn compile_with(dir: &TempDir, externs: &[String]) -> Option<String> {
         .arg("--crate-type=lib")
         .arg("--edition=2021")
         .arg("--emit=metadata")
-        .arg("-L")
-        .arg(format!("dependency={}", deps_dir().display()))
+        .args(dependency_search_args())
         .arg("--out-dir")
         .arg(dir.path());
     for spec in externs {

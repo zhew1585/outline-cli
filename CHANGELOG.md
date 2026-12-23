@@ -6,6 +6,12 @@ This project is pre-1.0: breaking changes may land in a minor release until 1.0.
 `otl api <operation>` is explicitly excluded from that promise — its shape is the server's, not this CLI's.
 The curated commands, the exit-code table and the `--json` shapes are the contract.
 
+## Unreleased
+
+- Linux x86_64 is built, as one statically linked musl binary (`x86_64-unknown-linux-musl`) beside the two macOS ones.
+  The shell installer picks it on Linux.
+  Linux aarch64 and Windows are still not built.
+
 ## 0.1.0 - 2026-08-28
 
 First release. macOS only (`aarch64-apple-darwin` and `x86_64-apple-darwin`); Linux and Windows are neither built nor tested.

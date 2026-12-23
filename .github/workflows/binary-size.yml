@@ -10,10 +10,16 @@
 # causes it rather than at tag time. Same script, same budgets, so the two
 # can never disagree.
 #
-# Both shipped triples are measured. x86_64-apple-darwin is a cross-build
+# Every shipped triple is measured. x86_64-apple-darwin is a cross-build
 # from the arm64 runner - it was previously left out only because it happened
 # to be measurable on a developer's machine, which is not a reason for CI to
 # skip a target we publish.
+#
+# The musl leg runs on ubuntu-22.04, the runner the generated release.yml
+# builds it on, not ubuntu-latest: aws-lc-sys compiles C, so the size moves
+# with the runner's gcc, and this target has only ~38 KB of headroom under
+# the 5 MB promise. It doubles as a pre-merge proof that the static build
+# still links.
 #
 # Phone-home policy: only standard actions, all pinned to full commit
 # SHAs, matching ci.yml.
@@ -51,6 +57,8 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -59,6 +67,9 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: install musl cross toolchain
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: bash scripts/install-linux-musl-toolchain.sh
       - name: check binary size
         # `shell: bash` is explicit so this keeps working unchanged if a
         # non-Unix runner is ever added back to the matrix.

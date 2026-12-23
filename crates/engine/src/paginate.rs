@@ -111,10 +111,8 @@ impl PaginationSpec {
         if let Some(pointer) = self.offset_echo.pointer() {
             validate_pointer("offset_echo pointer", pointer)?;
         }
-        for (name, pointer) in [("page_size_pointer", &self.page_size_pointer)] {
-            if let Some(pointer) = pointer {
-                validate_pointer(name, pointer)?;
-            }
+        if let Some(pointer) = &self.page_size_pointer {
+            validate_pointer("page_size_pointer", pointer)?;
         }
         if let Some(stale) = &self.stale_metadata_pointer {
             let stale_tokens = validate_pointer("stale_metadata_pointer", stale)?;

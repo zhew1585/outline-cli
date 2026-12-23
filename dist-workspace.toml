@@ -36,13 +36,14 @@ cargo-dist-version = "0.32.0"
 ci = "github"
 # The installers to generate for each app. Exactly one, and it is the whole
 # distribution story: a `curl | sh` script that ships with every release,
-# resolves the caller's Apple target, downloads that target's archive from the
-# same release, and unpacks the binary into `install-path` below.
+# resolves the caller's target (macOS or x86_64 Linux), downloads that
+# target's archive from the same release, and unpacks the binary into
+# `install-path` below.
 #
 # No `homebrew`: see the header. No `msi`: dist only builds one for a Windows
 # target, and none is published. No `powershell` either - it was never
-# enabled, and a PowerShell installer that fetches macOS archives would be
-# meaningless.
+# enabled, and a PowerShell installer with no Windows archive to fetch would
+# be meaningless.
 installers = ["shell"]
 # No publish jobs. Nothing is pushed anywhere outside this repository, so no
 # release job holds a credential for another repo, and the only artifacts a
@@ -53,8 +54,12 @@ installers = ["shell"]
 # below was set up to handle.
 # Target platforms to build apps for (Rust target-triple syntax).
 #
-# macOS only, for now. Both Apple triples ship: Intel Macs are
-# still in use, and dropping x86_64 would silently strand them.
+# Both Apple triples ship: Intel Macs are still in use, and dropping x86_64
+# would silently strand them.
+#
+# Linux ships as one statically linked musl binary, which runs on any x86_64
+# distribution regardless of its glibc. aarch64 Linux and Windows are not
+# built.
 #
 # Deliberately NOT universal2-apple-darwin, which would look tidier: a fat
 # binary carries both slices, so it would measure ~7.5 MB against the ~5 MB
@@ -67,6 +72,7 @@ installers = ["shell"]
 targets = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl",
 ]
 # Path the shell installer places the binary in.
 #

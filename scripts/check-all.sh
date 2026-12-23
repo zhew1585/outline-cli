@@ -14,14 +14,14 @@
 #   --windows  also cross-check for x86_64-pc-windows-msvc (needs the target)
 #   --linux    also run the suite on real Linux in docker (needs docker)
 #
-# Only macOS ships, so the two platform flags are no longer part
-# of any promise. `--windows` is kept because it is the ONLY thing that
-# type-checks the `#[cfg(windows)]` branches this repository deliberately
-# retains - macOS never compiles them - and it now also runs in CI
-# (ci.yml `windows-source-lint`) so it is an executed check rather than a
-# flag nobody remembers. `--linux` is kept for the same reason in reverse: it
-# is cheap, and it is how a Linux regression would be noticed before the
-# platform is re-added.
+# macOS and x86_64 Linux ship; Windows does not, so `--windows` is not part
+# of any promise. It is kept because it is the ONLY thing that type-checks
+# the `#[cfg(windows)]` branches this repository deliberately retains -
+# neither shipped platform compiles them - and it also runs in CI (ci.yml
+# `windows-source-lint`) so it is an executed check rather than a flag
+# nobody remembers. `--linux` runs the suite on Linux from a Mac, which is
+# how a Linux regression shows up before CI; on a Linux host it repeats the
+# plain run.
 set -uo pipefail
 
 # `|| exit` matters here for the same reason as the header above: without it a
@@ -60,15 +60,22 @@ run "cargo fmt --check" cargo fmt --all -- --check
 run "cargo clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 run "cargo test --workspace" cargo test --workspace
 run "cargo doc" cargo doc --workspace --no-deps
-# Both shipped triples, because both are published and both are measurable
-# here. The x86_64 one is a cross-build; while musl shipped, its size could
-# only ever be measured in CI.
-run "binary size (aarch64-apple-darwin)" env BINARY_SIZE_TARGET=aarch64-apple-darwin bash scripts/check-binary-size.sh
-run "binary size (x86_64-apple-darwin)" env BINARY_SIZE_TARGET=x86_64-apple-darwin bash scripts/check-binary-size.sh
+# The shipped triples this host can build: the Apple pair on a Mac (x86_64
+# is a cross-build), the musl one on x86_64 Linux (with the packages from
+# scripts/install-linux-musl-toolchain.sh). A plain string, not an array:
+# macOS's bash 3.2 treats an empty array as unbound under `set -u`.
+case "$(uname -s)" in
+  Darwin) SIZE_TARGETS="aarch64-apple-darwin x86_64-apple-darwin" ;;
+  Linux) SIZE_TARGETS="x86_64-unknown-linux-musl" ;;
+  *) SIZE_TARGETS="" ;;
+esac
+for target in $SIZE_TARGETS; do
+  run "binary size (${target})" env BINARY_SIZE_TARGET="${target}" bash scripts/check-binary-size.sh
+done
 
 if [ "$WITH_WINDOWS" = 1 ]; then
   # Not a platform promise: this lints retained cfg(windows) source only.
-  echo "windows source lint (cfg(windows) branches macOS never compiles):"
+  echo "windows source lint (cfg(windows) branches no shipped platform compiles):"
   run "win-check.sh" bash scripts/win-check.sh
 fi
 
