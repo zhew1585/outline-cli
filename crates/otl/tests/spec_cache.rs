@@ -1,8 +1,7 @@
 //! The on-disk IR cache: round-trip, atomic writes and permissions.
 //!
-//! Nothing here touches the real cache directory: every case works on a
-//! `tempfile::TempDir`. Fixtures live in `common/cache.rs`; see that file
-//! for the layout these tests pin.
+//! Every case works on a `tempfile::TempDir`. Fixtures and the pinned layout
+//! live in `common/cache.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -29,9 +28,7 @@ fn stores_and_loads_a_table() {
     assert_eq!(loaded.meta.ir_schema_version, engine::IR_SCHEMA_VERSION);
 }
 
-/// Response fields are part of the table now (schema-driven columns), so
-/// they have to survive the round trip - a synced spec that lost them would
-/// render different columns than the built-in one, silently.
+/// Response fields drive the columns, so they survive the round trip.
 #[test]
 fn response_fields_survive_the_round_trip() {
     let (_dir, file) = temp_cache();
@@ -87,10 +84,8 @@ fn response_fields_survive_the_round_trip() {
     assert!(!loaded.ops[0].response_fields[0].children_omitted);
 }
 
-/// The `children_omitted` flag has to survive the round trip for the same
-/// reason the depth does: a synced table that lost it would present a
-/// recursive model as an object with no properties, which is the one thing
-/// the flag exists to prevent.
+/// The `children_omitted` flag survives the round trip, or a recursive model
+/// would load as an object with no properties.
 #[test]
 fn an_omitted_children_marker_survives_the_round_trip() {
     let (_dir, file) = temp_cache();
@@ -130,10 +125,8 @@ fn a_store_leaves_no_temporary_file_behind() {
     assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
 }
 
-/// Replacing an existing cache must work on every platform. This is a
-/// Windows regression test in particular: `std::fs::rename` there refuses
-/// to replace an existing target, so a plain rename made every sync after
-/// the first one fail. The CI matrix runs this on windows-latest.
+/// Replacing an existing cache works on every platform, including Windows,
+/// where `std::fs::rename` refuses to replace an existing target.
 #[test]
 fn a_store_replaces_an_existing_cache() {
     let (_dir, file) = temp_cache();
@@ -156,9 +149,7 @@ fn a_store_replaces_an_existing_cache() {
     assert_eq!(entries, ["ir-cache.bin"], "leftovers: {entries:?}");
 }
 
-/// A cache file left behind by something else must not lend its
-/// permissions to the new one: the store creates a fresh file and moves it
-/// over the old path, so the result is 0600 no matter what was there.
+/// A store is 0600 whatever the permissions of the file it replaces.
 #[cfg(unix)]
 #[test]
 fn a_store_does_not_inherit_a_loose_permission_mode() {
@@ -193,9 +184,8 @@ fn a_store_never_writes_through_a_symlink() {
     assert!(cache::load_at(&file).expect("loads").is_some());
 }
 
-/// A temporary file someone else pre-created cannot capture the write:
-/// names are random and creation is exclusive, so an existing one is
-/// simply irrelevant.
+/// A pre-created temporary file cannot capture the write: names are random
+/// and creation is exclusive.
 #[test]
 fn a_pre_existing_temporary_file_does_not_affect_the_store() {
     let (dir, file) = temp_cache();
@@ -213,8 +203,7 @@ fn a_pre_existing_temporary_file_does_not_affect_the_store() {
     );
 }
 
-/// The size limits are one limit: whatever store accepts, load accepts -
-/// header included. A table of several megabytes exercises the boundary.
+/// Whatever store accepts, load accepts, header included.
 #[test]
 fn the_store_and_load_size_limits_agree() {
     let (_dir, file) = temp_cache();

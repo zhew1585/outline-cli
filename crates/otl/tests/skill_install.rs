@@ -1,12 +1,10 @@
 //! End-to-end behaviour of `otl skill install`, `otl skill show`, and the
 //! `skill` check in `otl doctor`.
 //!
-//! The unit tests in `commands/skill` own the per-target decisions (what is
-//! upgraded, what is refused). What can only be asserted from outside is
-//! here: that the whole thing works with no credentials, no instance and no
-//! network; that the installed file is the document the binary carries; and
-//! that a stale copy turns `otl doctor` into a warning WITHOUT changing its
-//! exit code, which is the promise that makes the check safe to add.
+//! Per-target decisions are unit-tested in `commands/skill`. These cover
+//! what needs the binary: no credentials or network needed, the installed
+//! file is the bundled document, and a stale copy warns without changing
+//! the `otl doctor` exit code.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -14,8 +12,8 @@ mod common;
 
 use serde_json::Value;
 
-/// The check that keeps the version in one place: the document's own
-/// frontmatter is what the CLI reports and what the doctor compares.
+/// The version from the document's frontmatter, which the CLI reports and
+/// the doctor compares.
 fn bundled_version(document: &str) -> String {
     document
         .lines()
@@ -62,8 +60,7 @@ fn doctor_skill_check(skill_dir: &std::path::Path) -> (Value, i32) {
     (check, output.status.code().unwrap_or(-1))
 }
 
-/// Nothing is fetched and no credential is needed: the document is in the
-/// binary, so this works on a machine that has never been configured.
+/// Works on an unconfigured machine: the document is in the binary.
 #[test]
 fn install_writes_the_bundled_document_and_says_where() {
     let dir = tempfile::tempdir().unwrap();
@@ -134,7 +131,7 @@ fn install_refuses_a_foreign_document_until_forced() {
 }
 
 /// With no skills directory to write to, the command says so rather than
-/// creating a directory tree for an agent that is not installed.
+/// creating one.
 #[test]
 fn install_without_any_target_is_a_usage_error() {
     let empty = tempfile::tempdir().unwrap();
@@ -152,8 +149,7 @@ fn install_without_any_target_is_a_usage_error() {
     assert!(stderr.contains("--dir"), "{stderr}");
 }
 
-/// The reason the check exists: an installed copy that no longer matches
-/// the binary is REPORTED, and reporting it never changes the exit code.
+/// A stale installed copy is reported, and never changes the exit code.
 #[test]
 fn doctor_warns_about_a_stale_copy_without_blocking() {
     let dir = tempfile::tempdir().unwrap();
@@ -183,8 +179,7 @@ fn doctor_warns_about_a_stale_copy_without_blocking() {
     );
     assert_eq!(drifted["installed"][0]["version"], Value::from("0.0.1"));
     assert_eq!(drifted["installed"][0]["state"], Value::from("behind"));
-    // The remedy belongs to the TARGET, not to the summary: different
-    // states are answered by different commands.
+    // The remedy belongs to the target, not to the summary.
     assert_eq!(
         drifted["installed"][0]["remedy"],
         Value::from("run `otl skill install`"),
@@ -215,9 +210,8 @@ fn doctor_reports_a_missing_skill_without_warning() {
     );
 }
 
-/// `otl skill show` prints the document itself in every output state: it is
-/// the payload, and `otl skill show > SKILL.md` has to produce a file an
-/// agent can read.
+/// `otl skill show` prints the document itself in every output state, so
+/// `otl skill show > SKILL.md` produces a file an agent can read.
 #[test]
 fn show_prints_markdown_even_with_the_json_flag() {
     let document = shown();
@@ -232,9 +226,7 @@ fn show_prints_markdown_even_with_the_json_flag() {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), document);
 }
 
-/// The regression the doctor check was rewritten for: a foreign document at
-/// the skill path must be a WARNING whose remedy works, not an `ok` that
-/// sends the user at a command which then refuses.
+/// A foreign document at the skill path is a warning whose remedy works.
 #[test]
 fn doctor_and_install_agree_about_a_foreign_document() {
     let dir = tempfile::tempdir().unwrap();
@@ -262,9 +254,8 @@ fn doctor_and_install_agree_about_a_foreign_document() {
     assert_eq!(forced["targets"][0]["action"], Value::from("replaced"));
 }
 
-/// A symlink where this command creates its own directory is refused: the
-/// module claims it, so a test has to hold it. The skills root ABOVE it may
-/// still be a symlink, which the second half checks.
+/// A symlink where this command creates its own directory is refused, but
+/// the skills root above it may be a symlink.
 #[cfg(unix)]
 #[test]
 fn a_symlinked_skill_directory_is_refused_but_a_symlinked_root_is_not() {
@@ -300,8 +291,7 @@ fn a_symlinked_skill_directory_is_refused_but_a_symlinked_root_is_not() {
     assert!(real_root.join("outline-cli/SKILL.md").exists());
 }
 
-/// `--dir` pointing at a FILE is a usage error, and the reason has to name
-/// the actual fix rather than telling the user to delete their file.
+/// `--dir` pointing at a file is a usage error that names the actual fix.
 #[test]
 fn install_into_a_dir_that_is_a_file_says_what_to_do() {
     let dir = tempfile::tempdir().unwrap();
@@ -326,8 +316,7 @@ fn install_into_a_dir_that_is_a_file_says_what_to_do() {
     );
 }
 
-/// A hostile installed copy cannot flood a report: its frontmatter is
-/// foreign text, so it is scrubbed and capped like every other name.
+/// A hostile installed copy's name is scrubbed and capped in the report.
 #[test]
 fn a_huge_foreign_skill_name_is_capped_in_the_report() {
     let dir = tempfile::tempdir().unwrap();

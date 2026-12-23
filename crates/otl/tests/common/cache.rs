@@ -1,14 +1,7 @@
-//! Fixtures for the spec-cache tests.
+//! Fixtures for `spec_cache.rs` and `spec_cache_rejects.rs`.
 //!
-//! Shared by `spec_cache.rs` (the cache works) and `spec_cache_rejects.rs`
-//! (the cache refuses), which are separate files because they answer
-//! separate questions - and because one file of both was over the
-//! 800-line limit.
-//!
-//! Building cache files by hand is the point: it is what lets a test
-//! declare something the encoder would never write - an impossible
-//! operation count, a record that lies about its length - which is exactly
-//! what a hostile cache does. The layout pinned here is:
+//! Cache files are built by hand so a test can write what the encoder never
+//! would, as a hostile cache does. The layout pinned here is:
 //!
 //! ```text
 //! magic(8) | layout version(4 LE) | sha256(body)(32) | body

@@ -1,31 +1,11 @@
 //! Guard: every command line the shipped skill shows must be real.
 //!
-//! # Why this file exists
-//!
-//! `crates/otl/skill/SKILL.md` is the document an agent reads INSTEAD OF
-//! experimenting. That is its whole value and its whole risk: a command that
-//! no longer exists, or a flag that was renamed, does not read as stale - it
-//! reads as instruction, and the agent runs it.
-//!
-//! Until now nothing compared the document to the binary. `tests/
-//! skill_install.rs` covers installing it, `tests/exit_code_tables.rs`
-//! covers its exit-code table, and between them the ~70 command lines in its
-//! code fences were unchecked. A review found the document claiming
-//! `otl collections list` prints a document count in `--json` (it does not -
-//! the count is a table-only figure the API cannot confirm) and claiming
-//! every curated command returns "the operation's own item shape" (four of
-//! them compose an object instead). Both were true when written.
-//!
-//! So this test extracts every `otl ...` line from the document's fenced
-//! code blocks and holds each to the command tree:
-//!
-//! - the subcommand path exists;
-//! - every `--flag` on it exists on that subcommand;
-//! - every `<VALUE>` a positional value-enum is given is one it accepts.
-//!
-//! It deliberately does NOT check argument VALUES (`--collection <ID>` is a
-//! placeholder, not a UUID) or run anything. This is about the surface, and
-//! the surface is what a document can get wrong while still parsing.
+//! `crates/otl/skill/SKILL.md` is what an agent reads instead of
+//! experimenting, so a stale command reads as instruction. Every `otl ...`
+//! line in its fenced code blocks is held to the command tree: the
+//! subcommand path exists, every `--flag` exists on it, and every value given
+//! to a positional value-enum is accepted. Other argument values are
+//! placeholders and are not checked.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -61,11 +41,8 @@ struct Invocation {
     words: Vec<String>,
 }
 
-/// Every `otl` invocation inside a fenced code block.
-///
-/// Only fenced blocks: prose mentions commands in backticks too, and those
-/// are frequently partial on purpose ("`--limit N` is a truncation you asked
-/// for"). A fenced block is the part a reader copies.
+/// Every `otl` invocation inside a fenced code block. Prose mentions are
+/// often partial on purpose, so they are skipped.
 fn invocations(document: &str) -> Vec<Invocation> {
     let mut found = Vec::new();
     let mut fenced = false;
@@ -91,10 +68,9 @@ fn invocations(document: &str) -> Vec<Invocation> {
 
 /// The words of an `otl` invocation on one line, or None if there is none.
 ///
-/// A leading pipeline stage is followed: `printf %s "$KEY" | otl auth
-/// set-key` is an `otl` invocation. Everything from a `#` comment, a
-/// redirection or a further pipe onwards is dropped, because it belongs to
-/// the shell rather than to `otl`.
+/// A leading pipeline stage is followed (`printf %s "$KEY" | otl auth
+/// set-key`). Everything from a `#` comment, a redirection or a further pipe
+/// onwards is dropped.
 fn invocation_words(line: &str) -> Option<Vec<String>> {
     let mut words = line.split_whitespace().skip_while(|word| *word != "otl");
     words.next()?;
@@ -108,15 +84,8 @@ fn invocation_words(line: &str) -> Option<Vec<String>> {
     Some(kept)
 }
 
-/// The command tree with clap's own preparation done.
-///
-/// `Cli::command()` returns the tree as DECLARED, where a `global = true`
-/// flag lives only on the root and `--help` / `--version` do not exist yet.
-/// `build()` is the step that propagates the globals down and adds the
-/// generated flags, so it is the tree a user actually types against - and
-/// therefore the only one a document should be checked against. Without it
-/// every `--json` in the skill would be reported as unknown, which is a
-/// guard that fails on the correct document.
+/// The command tree after `build()`, which propagates `global = true` flags
+/// down and adds `--help` / `--version`: the tree a user types against.
 fn command_tree() -> Command {
     let mut root = Cli::command();
     root.build();
@@ -158,10 +127,8 @@ fn check(root: &Command, words: &[String]) -> Result<(), String> {
     let mut path = "otl".to_string();
     let mut in_arguments = false;
     for word in words {
-        // `otl api documents.info id=<ID>` and `otl api describe X`: past the
-        // `api` subcommand the words are an operation name and its
-        // key=value arguments, which `tests/curated_index.rs` and the spec
-        // parity tests cover instead.
+        // Past `api` the words are an operation name and its arguments,
+        // which `tests/curated_index.rs` and the spec parity tests cover.
         if path == "otl api" {
             return Ok(());
         }
@@ -185,10 +152,8 @@ fn check(root: &Command, words: &[String]) -> Result<(), String> {
             path = format!("{path} {word}");
             continue;
         }
-        // Not a subcommand: it has to be a value one of this command's
-        // positionals accepts. A positional with no enumerated values takes
-        // anything, so a placeholder like <ID> passes there and only a
-        // value-enum is actually checked.
+        // Not a subcommand: a positional must accept it. Only value-enums
+        // are checked; other positionals take placeholders like <ID>.
         let positionals: Vec<_> = node.get_positionals().collect();
         if positionals.is_empty() {
             return Err(format!("`{path}` takes no positional argument `{word}`"));
@@ -209,9 +174,6 @@ fn check(root: &Command, words: &[String]) -> Result<(), String> {
 }
 
 /// The document must not name an environment variable the CLI does not read.
-///
-/// Same failure mode as a renamed flag, and the same cost: a variable that
-/// does nothing looks exactly like one that works.
 #[test]
 fn every_environment_variable_the_skill_names_is_read_by_the_binary() {
     let document = std::fs::read_to_string(skill_path()).expect("read SKILL.md");

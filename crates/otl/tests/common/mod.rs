@@ -18,33 +18,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use assert_cmd::Command;
 use tempfile::TempDir;
 
-/// An empty config directory, shared by every test in this binary.
+/// An empty config directory, shared by every test in this binary, so no
+/// test reads the developer's real `credentials.toml`.
 ///
-/// Commands build their request channel through `otl::auth`, which looks for
-/// a credential file in the user's config directory. Without this, a test run
-/// would read the developer's real `credentials.toml` - and a stored session
-/// bound to a different instance is refused, so these tests would pass or
-/// fail depending on whose machine they ran on. Leaked in the process's
-/// lifetime on purpose: it has to outlive every child command, and the OS
-/// reclaims it when the test binary exits.
-///
-/// A real (empty) directory rather than an absent path, unlike
-/// [`no_cache_dir`]: an absent credential file and an unreadable one take
-/// different code paths, and "absent" is the one these tests want.
+/// A real directory rather than an absent path, unlike [`no_cache_dir`]: an
+/// absent credential file and an unreadable one take different code paths.
 pub fn isolated_config_dir() -> &'static Path {
     static DIR: OnceLock<TempDir> = OnceLock::new();
     DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
 }
 
-/// An empty skills directory, shared by every test in this binary.
-///
-/// `otl doctor` reports which agent skill is installed under the user's home
-/// directory, and `otl skill install` writes there. Without this, both would
-/// read (and one would WRITE to) the developer's real `~/.claude/skills`:
-/// the doctor check would say "up to date" on a machine that had run
-/// `otl skill install` and "not installed" on CI, and a test run would
-/// modify the developer's agent configuration. Empty, so the deterministic
-/// answer is "not installed".
+/// An empty skills directory, shared by every test in this binary, so
+/// `otl doctor` and `otl skill install` never touch `~/.claude/skills`.
 pub fn isolated_skill_dir() -> &'static Path {
     static DIR: OnceLock<TempDir> = OnceLock::new();
     DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
@@ -71,24 +56,8 @@ pub fn isolate(cmd: &mut Command) -> &mut Command {
 pub const CACHE_DIR_ENV: &str = "OTL_CACHE_DIR";
 
 /// An `otl` command with every environment variable the CLI reads scrubbed,
-/// so a test never depends on the developer's shell.
-///
-/// "Every" is meant literally, and it is the whole value of this helper: a
-/// variable that is missed here does not make a test fail, it makes it
-/// depend on the machine. Three kinds of state have to be shut off:
-///
-/// - credentials and instance (`OUTLINE_URL`, `OUTLINE_API_KEY`);
-/// - the user config file and profile selection (`OUTLINE_CONFIG` empty
-///   means "read no file at all");
-/// - the CREDENTIAL file (`OUTLINE_CONFIG_DIR`): every command
-///   now builds its request channel through `otl::auth`, which looks there
-///   before it will send anything, so a developer with a stored session
-///   would get different results from these tests than CI does;
-/// - the synced spec cache, which decides which operations exist at all
-///   - pointed at a directory that cannot contain one;
-/// - the agent skills directory (`OUTLINE_SKILL_DIR`), which `otl doctor`
-///   reports on and `otl skill install` writes to;
-/// - and the output environment (`PAGER`, `BROWSER`).
+/// so a test never depends on the developer's machine. A variable missed
+/// here does not fail a test; it makes the test machine-dependent.
 pub fn otl() -> Command {
     let mut cmd = Command::cargo_bin("otl").unwrap();
     cmd.env_remove("OUTLINE_URL")
@@ -99,9 +68,7 @@ pub fn otl() -> Command {
         .env_remove("PAGER")
         .env_remove("BROWSER")
         .env("OUTLINE_CONFIG_DIR", isolated_config_dir())
-        // These tests authenticate with the environment key, and the notice
-        // about where a plaintext variable ends up is not what any of them
-        // is about. `auth_api_key.rs` owns asserting that it IS printed.
+        // `auth_api_key.rs` owns asserting that the plaintext-key notice is printed.
         .env("OUTLINE_NO_KEY_WARNING", "1")
         .env(SKILL_DIR_ENV, isolated_skill_dir());
     cmd
@@ -124,25 +91,12 @@ where
     tokio::task::spawn_blocking(work).await.unwrap()
 }
 
-/// A cache directory guaranteed to hold no synced spec.
+/// A cache directory guaranteed to hold no synced spec, so the binary uses
+/// its built-in operation table.
 ///
-/// The effective operation table prefers a synced spec cache
-/// over the one compiled into the binary. Every test that runs the binary
-/// therefore has to say which of the two it means, or its assertions
-/// silently depend on whether the machine happens to have run `otl spec
-/// sync` - which changes operation names, paths, `api list` output and
-/// stderr.
-///
-/// This path deliberately DOES NOT EXIST: a missing cache directory is
-/// exactly the "no cache, use the built-in spec" case that the assertions
-/// in these files are written against, and nothing has to be created or
-/// cleaned up to get it. Tests that want a real cache create a `TempDir`
-/// and point the variable there instead (see `spec_sync_e2e.rs`).
-///
-/// The name is unique per process and per call, and its absence is
-/// asserted before it is handed out. A fixed shared path would be a
-/// promise anyone could break by dropping a compatible cache there, which
-/// would quietly re-couple all of these tests to external state.
+/// The path does not exist; its name is unique per process and call, and its
+/// absence is asserted. Tests that want a real cache point the variable at a
+/// `TempDir` instead (see `spec_sync_e2e.rs`).
 pub fn no_cache_dir() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let unique = format!(
@@ -165,17 +119,8 @@ pub fn no_cache_dir() -> PathBuf {
 }
 
 /// The `message` of the structured error `otl` writes to stderr in JSON
-/// mode, which is the state every `assert_cmd` child runs in (stdout is a
-/// pipe, so `--json` is already the default).
-///
-/// Tests assert on what a message SAYS. Reading the raw stderr makes them
-/// assert on how JSON escapes it as well - a message naming a parameter as
-/// `"id"` arrives as `\"id\"` - which is a fact about serde, not about the
-/// CLI. This unwraps one layer so the assertion is about the sentence.
-///
-/// Diagnostics that are not the terminating error (a truncation warning,
-/// the plaintext-key notice) stay prose on the same stream, so the last
-/// JSON object is the one to read rather than the whole buffer.
+/// mode (the default when stdout is a pipe), unescaped so a test asserts on
+/// the sentence. Prose diagnostics before it on stderr are skipped.
 pub fn error_message(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let start = text

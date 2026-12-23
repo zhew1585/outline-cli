@@ -1,17 +1,12 @@
-//! Where cargo put the rlibs it built for the current test.
-//!
-//! Split out of `config_isolation.rs`, whose probes compile code against
-//! those rlibs by hand: finding them depends on cargo's build-dir layout,
-//! which is a different concern from what the probes check.
+//! Where cargo put the rlibs it built for the current test, for the probes
+//! in `config_isolation.rs` that compile against them by hand.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The dirs holding the rlibs cargo built for this test, under either
-/// build-dir layout: older cargo keeps every unit in one `deps/` beside the
-/// binary, newer cargo (seen in 1.100) gives each unit its own
-/// `build/<pkg>/<hash>/out/`. Both are collected, since the MSRV is old
-/// enough to use the first and a target dir shared across toolchains can
+/// build-dir layout: one `deps/` beside the binary (older cargo), or a
+/// `build/<pkg>/<hash>/out/` per unit (newer cargo). A shared target dir can
 /// hold both.
 pub fn dependency_dirs() -> &'static [PathBuf] {
     static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();

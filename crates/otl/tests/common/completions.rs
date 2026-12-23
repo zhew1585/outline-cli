@@ -1,11 +1,5 @@
-//! Shared fixtures for the two completion suites.
-//!
-//! `completions.rs` covers what the generated script CONTAINS - candidates,
-//! quoting, coverage claims - and needs nothing but the binary.
-//! `completions_shell.rs` covers what a real shell DOES with it, and only
-//! runs where that shell exists. They are split because those are different
-//! failure modes with different prerequisites, not because the combined file
-//! grew past a line count.
+//! Shared fixtures for `completions.rs` (what the generated script contains)
+//! and `completions_shell.rs` (what a real shell does with it).
 
 #![allow(dead_code)]
 
@@ -35,17 +29,9 @@ pub fn script_for(shell: &str) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// A shell that is present AND works, or `None`.
-///
-/// "Present" is deliberately not "spawn succeeded". `Command::output()`
-/// returns `Ok` for a command that ran and exited non-zero, so a probe
-/// testing only `is_err()` passes for anything that merely exists on PATH.
-/// GitHub's Windows runners ship `C:\Windows\System32\bash.exe`, the WSL
-/// launcher: with no distribution installed it spawns, fails, and writes its
-/// complaint to stdout. A caller trusting that probe then reports the shell's
-/// own failure as a defect in the generated script, with an empty message.
-///
-/// So: a successful exit, and version output that names the shell.
+/// A shell that is present and works, or `None`: `--version` must exit 0 and
+/// name the shell. Spawning is not enough, since GitHub's Windows runners
+/// ship a WSL `bash.exe` that spawns and then fails.
 pub fn working_shell(name: &str) -> Option<std::path::PathBuf> {
     let probe = std::process::Command::new(name).arg("--version").output();
     let out = probe.ok()?;

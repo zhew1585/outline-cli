@@ -1,20 +1,9 @@
 //! Build-time and run-time compilation must produce the same IR.
 //!
 //! `build.rs` renders the vendored spec into `static OPS`; `otl spec sync`
-//! compiles a fetched spec through `spec-compile` and `spec::to_ir` at run
-//! time. They share the parser but not the last mile: the build script
-//! renders Rust source with its own copies of the `/api` prefix and the
-//! enum variant names, while the runtime converts compiler types to
-//! `engine::ir` types.
-//!
-//! This test closes that gap: compile the very same document the binary
-//! was built from and assert the two tables are identical, field for
-//! field. Any drift - a renamed variant, a changed prefix, a forgotten
-//! facet - fails here instead of silently changing what a synced CLI does.
-//!
-//! Reading the vendored spec from `CARGO_MANIFEST_DIR` is fine in a test:
-//! the startup guard's source scan covers `crates/*/src/**` only, because
-//! it is the RUNTIME that must never reach for a spec file.
+//! compiles a fetched spec through `spec::to_ir`. They share the parser but
+//! not the last mile, so this compiles the document the binary was built
+//! from and asserts the two tables are identical.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -46,11 +35,8 @@ fn runtime_compilation_reproduces_the_built_in_table() {
     }
 }
 
-/// The columns a SYNCED spec yields must be the columns the built-in spec
-/// yields - same fields, same order. `runtime_compilation_reproduces_the_
-/// built_in_table` compares whole operations, so this narrows to the part a
-/// reader is most likely to doubt after the two tracks merged, and states it
-/// in its own terms.
+/// A synced spec yields the same response columns as the built-in one, in
+/// the same order.
 #[test]
 fn a_synced_spec_yields_the_same_response_columns() {
     let compiled = spec_compile::compile_json(&vendored_spec(), &spec::compile_options())
@@ -88,9 +74,7 @@ fn a_synced_spec_yields_the_same_response_columns() {
 
 #[test]
 fn every_built_in_operation_passes_the_safety_rules() {
-    // The same rules a cache file is re-checked against, applied to the
-    // table the binary ships with: if the vendored spec ever grew a path
-    // the loader would reject, that must fail here.
+    // The rules a cache file is re-checked against, applied to the built-in table.
     spec::validate_ops(ops::OPS).expect("the built-in table is safe to use");
     for op in ops::OPS {
         assert!(
@@ -104,9 +88,7 @@ fn every_built_in_operation_passes_the_safety_rules() {
 
 #[test]
 fn the_upstream_url_points_at_the_vendored_source() {
-    // The vendor record and the sync source must not drift apart: a sync
-    // that silently pulled a different document than the one shipped would
-    // be very hard to notice.
+    // The vendor record and the sync source must not drift apart.
     let vendor_note = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("spec")

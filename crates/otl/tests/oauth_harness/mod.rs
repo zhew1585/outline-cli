@@ -1,17 +1,9 @@
-//! Shared fixtures for the OAuth end-to-end suites.
+//! Shared fixtures for the OAuth end-to-end suites, which drive the real
+//! binary against a wiremock instance.
 //!
-//! The tests split across `auth_login_e2e`, `auth_refresh_e2e` and
-//! `auth_logout_e2e` all drive the real binary against a wiremock instance,
-//! and they need the same scaffolding: a command with credential state
-//! pinned to a scratch directory, a metadata document, and a way to play
-//! the browser.
-//!
-//! Playing the browser is the interesting part. `otl auth login
-//! --no-browser` prints the authorization URL on stderr and waits on its
-//! loopback listener, so [`drive_login`] reads that URL, extracts `state`
-//! and `redirect_uri` the way a browser would be handed them, and performs
-//! the redirect itself - exercising real port binding, state checking, code
-//! exchange and storage instead of mocking them out.
+//! `otl auth login --no-browser` prints the authorization URL on stderr and
+//! waits on its loopback listener, so [`drive_login`] reads that URL and
+//! performs the redirect itself, as a browser would.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
@@ -304,10 +296,8 @@ pub async fn mount_redirecting_token_endpoint(server: &MockServer, elsewhere: &s
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
         .respond_with(
-            // 307/308 preserve the method AND replay the body, and
-            // reqwest's cross-origin header stripping does not touch
-            // bodies - so following this would post the refresh token to
-            // `elsewhere`.
+            // 308 replays the body, so following it would post the refresh
+            // token to `elsewhere`.
             ResponseTemplate::new(308).insert_header("location", format!("{elsewhere}/steal")),
         )
         .mount(server)

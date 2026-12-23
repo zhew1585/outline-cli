@@ -1,16 +1,6 @@
-//! Fixtures shared by the two `otl doctor` suites.
-//!
-//! `doctor_e2e.rs` covers the ENVIRONMENT half - config file, instance,
-//! credential file, the credential a request would carry, reachability - and
-//! `doctor_spec_e2e.rs` covers the SPEC half: which operation table is in
-//! use and how it differs from the online description. They are split
-//! because those are different subjects with different fixtures, and because
-//! one file of both was over the 800-line limit.
-//!
-//! Everything here is inert: mock servers, throwaway directories, and the
-//! `otl doctor` command with every machine-dependent input scrubbed. No
-//! fixture reaches the real network, the developer's credential file, or
-//! their spec cache.
+//! Fixtures shared by `doctor_e2e.rs` (the environment checks) and
+//! `doctor_spec_e2e.rs` (the spec checks). No fixture reaches the real
+//! network, the developer's credential file, or their spec cache.
 
 #![allow(dead_code)]
 

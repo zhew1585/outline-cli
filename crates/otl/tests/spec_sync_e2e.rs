@@ -1,9 +1,8 @@
 //! End-to-end `otl spec sync` / `otl spec reset`.
 //!
 //! Every case runs the real binary against a wiremock server and a
-//! throwaway cache directory (`OTL_CACHE_DIR`): no test touches the real
-//! network or the developer's cache. Output is asserted in `--json` mode,
-//! which is also what a pipe gets by contract.
+//! throwaway cache directory (`OTL_CACHE_DIR`). Output is asserted in
+//! `--json` mode, the default for a pipe.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -19,8 +18,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// Path within the mock server serving the document.
 const SPEC_PATH: &str = "/openapi/spec3.json";
 
-/// A tiny OpenAPI document with one operation that the vendored spec does
-/// NOT have, so "the new endpoint is usable" is unambiguous.
+/// A tiny OpenAPI document with one operation the vendored spec lacks.
 fn document_with(extra_op: &str) -> String {
     format!(
         r#"{{
@@ -112,7 +110,7 @@ async fn sync_makes_a_new_endpoint_available_to_api_list() {
     assert!(stdout.contains("Brand new endpoint"), "{stdout}");
 
     // ...and dispatchable: it fails on missing configuration, not on an
-    // unknown operation, which proves the lookup went through the cache.
+    // unknown operation.
     let (_, stderr, code) = run(cache.path(), &["api", "things.brandNew"]).await;
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("OUTLINE_URL"), "{stderr}");
@@ -129,8 +127,7 @@ async fn a_synced_spec_replaces_the_built_in_one_entirely() {
     let (stdout, _, _) = run(cache.path(), &["api", "list"]).await;
     let listed = parse(&stdout).as_array().expect("a JSON listing").len();
     assert_eq!(listed, 2, "the whole table comes from the cache: {stdout}");
-    // An operation the vendored spec has but this document does not is
-    // gone: a sync is a replacement, not a merge.
+    // A sync is a replacement, not a merge.
     assert!(!stdout.contains("collections.list"), "{stdout}");
 }
 
@@ -155,9 +152,8 @@ async fn a_second_sync_of_the_same_document_changes_nothing() {
     assert_eq!(parse(&stdout)["changed"], Value::Bool(true));
 }
 
-/// The story's second acceptance criterion: a damaged cache must not brick
-/// any command. Every command still works, on the built-in spec, and says
-/// so on stderr - stdout stays clean data.
+/// A damaged cache bricks no command: each runs on the built-in spec and
+/// says so on stderr, keeping stdout clean.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_cache_falls_back_to_the_built_in_spec() {
     let server = serve(document_with("things.brandNew")).await;
@@ -178,13 +174,11 @@ async fn a_damaged_cache_falls_back_to_the_built_in_spec() {
     );
     assert!(stderr.contains("damaged"), "{stderr}");
     assert!(stderr.contains("spec sync"), "no remedy offered: {stderr}");
-    // Built-in table again: the synced operation is gone, the vendored
-    // ones are back.
+    // Built-in table again.
     assert!(!stdout.contains("things.brandNew"), "{stdout}");
     assert!(stdout.contains("documents.info"), "{stdout}");
 
-    // Truncation is the other damage mode, and `--help` must not care at
-    // all (it never resolves a table).
+    // Truncation, and `--help` never resolves a table at all.
     std::fs::write(&file, &raw[..20]).unwrap();
     let (_, _, code) = run(cache.path(), &["api", "list"]).await;
     assert_eq!(code, 0);
@@ -204,8 +198,7 @@ async fn a_damaged_cache_falls_back_to_the_built_in_spec() {
     assert_eq!(code, 0, "{stderr}");
 }
 
-/// A sync over a damaged cache heals it rather than reporting it up to
-/// date: the hash comparison must not trust an unusable file.
+/// A sync over a damaged cache heals it rather than reporting it up to date.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_heals_a_damaged_cache() {
     let server = serve(document_with("things.brandNew")).await;
@@ -323,8 +316,7 @@ async fn a_document_that_is_not_a_spec_is_rejected_and_the_cache_kept() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hostile_document_is_refused() {
-    // A path that would turn `base_url + path` into a request to another
-    // host: the bearer token must never follow it.
+    // A path that would turn `base_url + path` into a request to another host.
     let hostile = r#"{"paths":{"/@evil.example/x":{"post":{"summary":"nope"}}}}"#;
     let server = serve(hostile.to_string()).await;
     let cache = TempDir::new().unwrap();
@@ -366,11 +358,8 @@ async fn an_unreachable_source_is_a_network_error() {
     assert!(!cache.path().join("ir-cache.bin").exists());
 }
 
-/// The spec source is a different server from the Outline instance, and
-/// its failures must be reported as such. Before this was a separate error
-/// domain, a spec host's 401 told the user to check `OUTLINE_API_KEY` -
-/// which `spec sync` never sends anywhere - and a connection failure
-/// blamed `OUTLINE_URL`, which is not involved at all.
+/// Spec source failures are reported as such, never pointing at
+/// `OUTLINE_API_KEY` or `OUTLINE_URL`.
 #[tokio::test(flavor = "multi_thread")]
 async fn source_failures_are_never_reported_as_outline_failures() {
     let cache = TempDir::new().unwrap();
@@ -397,17 +386,15 @@ async fn source_failures_are_never_reported_as_outline_failures() {
     }
 }
 
-/// A rate-limited source is retried and, once the budget is spent, exits
-/// with the documented rate-limit code - not a generic HTTP failure. The
-/// mock answers `Retry-After: 0`, so the retries are immediate.
+/// A rate-limited source is retried, then exits with the rate-limit code.
+/// The mock answers `Retry-After: 0`, so the retries are immediate.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rate_limited_source_retries_and_then_exits_eight() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(SPEC_PATH))
         .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
-        // The initial attempt plus the default retry budget: proof that the
-        // CLI path really does retry rather than giving up at once.
+        // The initial attempt plus the default retry budget.
         .expect(6)
         .mount(&server)
         .await;
@@ -455,22 +442,17 @@ async fn a_document_with_terminal_escapes_is_neutralized() {
         "escape reached stdout: {stdout:?}"
     );
     assert!(!stdout.contains('\u{7}'), "bell reached stdout: {stdout:?}");
-    // One operation, one row: the tab could not forge a second entry, in
-    // either state. (The listing is JSON here, because assert_cmd captures
-    // stdout through a pipe; the tab is gone from the value itself, not
-    // merely escaped by the serializer.)
+    // One operation, one row: the tab is gone from the value itself, not
+    // merely escaped by the serializer.
     let rows = parse(&stdout);
     let rows = rows.as_array().expect("a JSON listing");
     assert_eq!(rows.len(), 1, "{stdout:?}");
     let summary = rows[0]["summary"].as_str().unwrap_or_default();
     assert!(!summary.contains('\t'), "tab survived: {summary:?}");
 
-    // A parameter D\u001bRIPTION is display-only too, and it is
-    // compiled through the same `sanitize_display` a summary is - so the
-    // document is ACCEPTED and the text is stripped and folded to one line,
-    // rather than the whole document being refused (which is what happens to
-    // text with meaning, below). Asserted through `describe`, the only thing
-    // that prints it.
+    // A parameter description is display-only too: the document is accepted
+    // and the text stripped and folded to one line. Asserted through
+    // `describe`, the only thing that prints it.
     let prose = r#"{"paths":{"/things.info":{"post":{"summary":"ok",
         "requestBody":{"content":{"application/json":{"schema":{"type":"object",
         "properties":{"mode":{"type":"string",
@@ -513,9 +495,8 @@ async fn a_document_with_terminal_escapes_is_neutralized() {
     assert!(!stderr.contains('\u{1b}'), "escape echoed: {stderr:?}");
 }
 
-/// End to end: the provenance recorded in the cache, and printed by the
-/// command, is the host that served the document - not the one that was
-/// asked and redirected elsewhere.
+/// The recorded provenance is the host that served the document, not the
+/// one that redirected.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_recorded_source_is_the_host_that_answered() {
     let target = MockServer::start().await;
@@ -560,12 +541,9 @@ async fn a_bad_source_url_is_rejected_before_any_request() {
     }
 }
 
-/// `--spec` must reject anything that is not a regular file WITHOUT
-/// opening it. Opening a FIFO blocks until a writer appears, which no read
-/// cap can interrupt - the command would hang forever instead of failing.
-///
-/// The child is polled rather than waited on, so a regression fails this
-/// test instead of hanging the suite.
+/// `--spec` rejects anything that is not a regular file without opening it,
+/// since opening a FIFO blocks. The child is polled so a regression fails
+/// instead of hanging the suite.
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_instead_of_blocking() {
