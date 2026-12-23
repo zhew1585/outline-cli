@@ -1,45 +1,17 @@
 //! `otl docs update [ID]`.
 //!
-//! Either the title, the body, or both. The body arrives the same way as
-//! for `create` (a pipe or `--file`); with neither the command refuses
-//! rather than sending an empty update.
+//! Changes the title, the body, or both. The body arrives as for `create`
+//! (a pipe or `--file`).
 //!
-//! # Writing back an exported file
+//! A file from `otl docs export` names its document (see
+//! [`super::frontmatter`]), so the ID may be omitted, and its recorded
+//! revision becomes `--if-revision` unless the caller gave one or passed
+//! `--force`.
 //!
-//! A file `otl docs export` wrote opens with a block naming the document
-//! (see [`super::frontmatter`]), so `otl docs update --file backup/Doc.md`
-//! needs no ID: the block supplies it.
-//!
-//! The block also records the revision the copy was taken from, and that
-//! becomes the write's `--if-revision` unless the caller stated one. This
-//! is the same staleness the flag exists for, arriving by a different
-//! route: the copy was read at a known version, edited over some span of
-//! time, and a write computed from it can still apply cleanly on top of
-//! somebody else's change. `--force` drops the block's revision for a
-//! caller who means to overwrite the newer version.
-//!
-//! That check costs one `documents.info` on the paths that do not already
-//! read the body, and it is not optional - a whole-body replace is the one
-//! write that overwrites the entire page, so it is the last place that may
-//! delegate the check to a server field an instance might not implement.
-//!
-//! All of this happens only when a block was actually present. A piped
-//! body, or a file without one, behaves exactly as it did before.
-//!
-//! # Editing part of a body
-//!
-//! `--section` and `--delete-section` name one section of the page instead
-//! of replacing all of it, and `--mode patch` names a string. All three
-//! become the same underlying write, and everything they share - deriving
-//! or verifying the anchor, and pinning the write to the revision it was
-//! computed from - lives in [`super::anchor`], which is also where the
-//! reasoning for it is written down.
-//!
-//! What stays here is the command: which flag combinations are refusable
-//! before a request, and which of those paths each one takes. Two of them
-//! need the current body and so spend one `documents.info` first;
-//! `--mode append` and `--mode prepend` have no anchor to verify and stay a
-//! single request.
+//! `--section`, `--delete-section` and `--mode patch` edit part of a body;
+//! the anchoring and revision pinning they share live in [`super::anchor`].
+//! This module decides which flag combinations to refuse and which path
+//! each takes.
 
 use anyhow::anyhow;
 use clap::{Args, ValueEnum};
@@ -212,10 +184,8 @@ pub struct UpdateArgs {
 
 /// Run `otl docs update`.
 ///
-/// The two facts a frontmatter block supplies - which document, and which
-/// revision the copy was taken from - are resolved before the session is
-/// opened, so a file naming no document and an ID contradicting the file
-/// both cost nothing.
+/// The document and revision a frontmatter block supplies are resolved
+/// before the session opens, so a bad file costs no request.
 pub fn run(cmd: &UpdateArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
     let body = content::read(cmd.file.as_deref())?;
     let front = body.as_ref().and_then(|body| body.front.clone());
@@ -237,13 +207,9 @@ pub fn run(cmd: &UpdateArgs, mode: OutputMode, overrides: &Overrides) -> Result<
 
 /// Which document to write to.
 ///
-/// A command line id wins when both are present, because it is the more
-/// deliberate of the two - but only after it is checked against the block,
-/// and a disagreement is refused rather than resolved. Silently preferring
-/// either one would mean a mistyped id quietly overwrites the wrong
-/// document with the contents of this file, which is the one outcome this
-/// command must never produce. Note that the two spellings of an id are not
-/// a disagreement: `outline_url_id` is what a caller copies out of a URL.
+/// A command line id must name the same document as the block, in any
+/// spelling; a disagreement is refused, so a mistyped id cannot overwrite
+/// the wrong document.
 fn resolve_id(argument: Option<&str>, front: Option<&FrontMatter>) -> Result<String, CliError> {
     if let Some(argument) = argument {
         if let Some(from_file) = front.filter(|front| !front.names(argument)) {
@@ -270,11 +236,8 @@ fn resolve_id(argument: Option<&str>, front: Option<&FrontMatter>) -> Result<Str
 
 /// The revision this write is pinned to before any body is read.
 ///
-/// An explicit `--if-revision` wins over the block's: it is an assertion
-/// the caller just made, while the block's is a fact about a file that may
-/// have been sitting on disk for a week. `--force` drops the block's
-/// without touching the flag, so `--force --if-revision N` still means what
-/// it says.
+/// An explicit `--if-revision` wins over the block's. `--force` drops only
+/// the block's.
 fn pinned_revision(cmd: &UpdateArgs, front: Option<&FrontMatter>) -> Option<Pin> {
     if let Some(revision) = cmd.if_revision {
         return Some(Pin {
@@ -293,13 +256,8 @@ fn pinned_revision(cmd: &UpdateArgs, front: Option<&FrontMatter>) -> Option<Pin>
 
 /// Everything that can be refused before a request is sent.
 ///
-/// Two of these matter more than the others:
-///
-/// - an EMPTY body would replace the document with nothing. `content::read`
-///   already reports a blank source as "no body", so this is defence in
-///   depth for a body that reaches here empty by another route: an
-///   accidental wipe is expensive and must be spelled out through `otl api`.
-/// - nothing to change at all would be a pointless round trip.
+/// An empty body would wipe the document; `content::read` already treats a
+/// blank source as no body, so this is a second guard.
 fn validate(cmd: &UpdateArgs, body: Option<&Body>) -> Result<(), CliError> {
     if let Some(body) = body {
         if body.text.trim().is_empty() {
@@ -358,9 +316,7 @@ fn validate_section(cmd: &UpdateArgs, has_body: bool) -> Result<(), CliError> {
              instead, use --delete-section."
         )));
     }
-    // The clap-level conflict cannot see a pipe, so this is where a body
-    // arriving alongside a deletion is caught. Guessing which one was meant
-    // is exactly the wrong move on a destructive command.
+    // The clap-level conflict cannot see a pipe.
     if cmd.delete_section.is_some() && has_body {
         return Err(CliError::usage(anyhow!(
             "--delete-section removes a section and takes no new body, but a \
@@ -390,10 +346,6 @@ fn metadata_args(cmd: &UpdateArgs, id: &str) -> Vec<(String, String)> {
 
 /// Build the body arguments, reading the current body when an anchor needs
 /// to be derived or verified.
-///
-/// The order of the branches is the precedence the flags declare: the two
-/// section flags conflict with everything else at the clap level, so by the
-/// time a later branch is reached the earlier ones were genuinely absent.
 fn body_args(
     session: &Session,
     cmd: &UpdateArgs,
@@ -424,11 +376,8 @@ fn body_args(
         anchor::verify(&text, &target)?;
         return Ok(anchor::patch_plan(body.text, target, pinned));
     }
-    // Replace, append and prepend have no anchor to derive, so they read
-    // nothing unless a revision was asserted - and then they read only the
-    // revision, because `lastRevision` alone is not a check this CLI can
-    // rely on (see `anchor::require_revision`). A replace is the write with
-    // the most to lose, so it is the last one that may skip it.
+    // No anchor to derive, so only an asserted revision is read (see
+    // `anchor::require_revision`).
     anchor::require_revision(session, id, pin)?;
     let mut args = vec![("text".to_string(), body.text)];
     if let Some(mode) = cmd.mode {
@@ -558,9 +507,7 @@ mod tests {
         let mut delete = cmd(None, false);
         delete.delete_section = Some("Deploy".to_string());
         assert!(validate(&delete, None).is_ok());
-        // A body arriving on a pipe is ambiguous, and this is a destructive
-        // command, so it is refused rather than resolved. clap cannot catch
-        // this one: it cannot see a pipe.
+        // clap cannot see a pipe, so this one is caught here.
         let error = validate(&delete, body("something").as_ref()).unwrap_err();
         assert_eq!(error.code, ExitCode::Usage);
         assert!(error.to_string().contains("--section"), "{error}");
@@ -663,8 +610,6 @@ mod tests {
 
     #[test]
     fn an_id_that_contradicts_the_file_is_refused_rather_than_picked() {
-        // The failure this refusal exists for: a mistyped id would
-        // otherwise overwrite an unrelated document with this file.
         let front = front(Some("55baa74a"), Some("engKBTOaWe"), None);
         let error = resolve_id(Some("other-doc"), Some(&front)).unwrap_err();
         assert_eq!(error.code, ExitCode::Usage);
@@ -701,8 +646,6 @@ mod tests {
 
     #[test]
     fn an_explicit_if_revision_wins_over_the_files() {
-        // The flag is an assertion the caller just made; the block is a
-        // fact about a file that may be a week old.
         let mut asserted = cmd(None, false);
         asserted.if_revision = Some(20);
         let front = front(Some("doc-1"), None, Some(15));

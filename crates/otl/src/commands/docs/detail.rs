@@ -1,27 +1,10 @@
-//! Reporting one document after it was written.
+//! Reporting one document after `otl docs create` or `otl docs update`
+//! wrote it.
 //!
-//! `otl docs create` and `otl docs update` both answer with the same shape
-//! (the document's identity, its link, and when it last changed), so both
-//! use this module. Field selection only; the layout comes from
-//! [`crate::render`].
-//!
-//! # Why a write receipt is not the whole document
-//!
-//! Outline answers `documents.update` with the document it just stored -
-//! body included. Echoing that back makes the receipt as large as the
-//! document: appending one line to a 46 KB page returned 46 KB, and an
-//! agent driving this CLI pays for every byte of it in a context window
-//! that then has to hold the page it already had.
-//!
-//! So both write commands report the IDENTITY fields (see
-//! [`RECEIPT_FIELDS`]) and drop the rest. Nothing is lost, because the
-//! whole response is still one command away, through either of the two
-//! surfaces whose contract is to forward it verbatim:
-//!
-//! - `otl docs view <id> --json` - the same document, read back;
-//! - `otl api documents.update ...` - the raw operation, unfiltered. That
-//!   is what `otl api` is FOR: the curated commands offer a chosen shape,
-//!   `otl api` offers the server's.
+//! The receipt keeps only [`RECEIPT_FIELDS`]: Outline answers a write with
+//! the whole stored document, body included, and echoing that back costs as
+//! much as the page. The full response stays available from `otl docs view
+//! <id> --json` and `otl api documents.update`.
 
 use anyhow::anyhow;
 use serde_json::{Map, Value};
@@ -33,9 +16,6 @@ use crate::session::Session;
 use crate::stdio;
 
 /// Labelled fields shown in human-readable mode, in order.
-///
-/// Same column vocabulary as the list commands, so a timestamp reads the
-/// same way everywhere.
 const FIELDS: &[Column] = &[
     Column::plain("id", "/id"),
     Column::plain("title", "/title"),
@@ -43,20 +23,9 @@ const FIELDS: &[Column] = &[
     Column::plain("revision", "/revision"),
 ];
 
-/// The fields a write receipt keeps, in the response schema's own order.
-///
-/// What they have in common: each one answers "where did the write land,
-/// and which version is it now" - identity, placement, ordering. What is
-/// absent is everything whose size is unbounded (`text`, `data`,
-/// `tasks`) or whose value the caller supplied moments ago (`icon`,
-/// `color`, `fullWidth`) or that costs a nested object to say something
-/// this receipt does not claim (`createdBy`, `updatedBy`).
-///
-/// `publishedAt` earns its place by being the one field that reports an
-/// outcome rather than an input: a draft is invisible to the workspace, so
-/// "stored" and "stored where anyone can find it" have to be tellable
-/// apart. Table mode spells this out as `status` (see [`status`]); JSON
-/// keeps the server's own field, so the value stays the server's.
+/// The fields a write receipt keeps, in the response schema's own order:
+/// where the write landed and which version it is now. `publishedAt` tells
+/// a draft from a published document (table mode shows it as [`status`]).
 const RECEIPT_FIELDS: &[&str] = &[
     "id",
     "collectionId",
@@ -72,10 +41,8 @@ const RECEIPT_FIELDS: &[&str] = &[
 
 /// Print one document's metadata.
 ///
-/// `Json` mode prints the identity fields of the stored document - the
-/// scriptable form, and deliberately NOT the whole response (see the module
-/// docs); `Table` mode prints the labelled essentials, including the
-/// absolute URL and whether the document is still a draft.
+/// `Json` mode prints the receipt; `Table` mode prints the labelled
+/// essentials, including the absolute URL and whether it is a draft.
 pub fn report(session: &Session, document: &Value, mode: OutputMode) -> Result<(), CliError> {
     if mode == OutputMode::Json {
         let rendered = render::render_json_scrubbed(&receipt(document))
@@ -88,20 +55,10 @@ pub fn report(session: &Session, document: &Value, mode: OutputMode) -> Result<(
 
 /// The write receipt: [`RECEIPT_FIELDS`] of the stored document.
 ///
-/// Two shapes are left alone rather than projected:
-///
-/// - a response that is not an object at all cannot hold a document body
-///   either, so forwarding it whole costs nothing and hides nothing;
-/// - an object holding none of the receipt fields would project to `{}` -
-///   an empty success, which reads as "written, and here is nothing" when
-///   what actually happened is that the response was not the shape this
-///   command knows. It is forwarded with a diagnostic instead, because a
-///   write that already succeeded must not be reported as a failure and
-///   invite a duplicate retry.
-///
-/// Fields the server did not send are dropped rather than sent as null,
-/// matching what [`pairs`] does for the human summary: absent and null are
-/// different claims, and only the server gets to make the second one.
+/// A non-object response is forwarded whole. An object holding none of the
+/// receipt fields is forwarded with a diagnostic rather than projected to
+/// `{}`, and never turned into a failure, since the write already happened.
+/// Fields the server did not send stay absent, not null.
 fn receipt(document: &Value) -> Value {
     let Some(fields) = document.as_object() else {
         return document.clone();
@@ -124,8 +81,7 @@ fn receipt(document: &Value) -> Value {
 /// The labelled essentials of one document, in display order.
 ///
 /// Fields the server did not send are dropped rather than shown blank;
-/// `status` is always present, because "created" and "created where anyone
-/// can see it" are different outcomes.
+/// `status` is always present.
 fn pairs(document: &Value, url: Option<String>) -> Vec<(&'static str, String)> {
     let mut pairs: Vec<(&'static str, String)> = FIELDS
         .iter()
@@ -141,9 +97,8 @@ fn pairs(document: &Value, url: Option<String>) -> Vec<(&'static str, String)> {
 
 /// The document's absolute URL, or `None` with a diagnostic.
 ///
-/// A link that cannot be built must not fail the command: the document has
-/// already been created or updated, and reporting that as a failure would
-/// invite a duplicate retry.
+/// A link that cannot be built must not fail the command: the write already
+/// happened, and a failure would invite a duplicate retry.
 fn link(session: &Session, document: &Value) -> Option<String> {
     let path = fields::string_at(document, "/url")?;
     match session.absolute_url(path) {
@@ -157,9 +112,7 @@ fn link(session: &Session, document: &Value) -> Option<String> {
 
 /// Whether the document is published or still a draft.
 ///
-/// Outline reports this through `publishedAt`, which is null for a draft. A
-/// draft is invisible to the rest of the workspace, so saying so is the
-/// difference between "stored" and "stored where anyone can find it".
+/// Outline reports this through `publishedAt`, which is null for a draft.
 fn status(document: &Value) -> &'static str {
     match document.pointer("/publishedAt") {
         Some(Value::String(_)) => "published",
@@ -206,8 +159,7 @@ mod tests {
             assert!(receipt.get(kept).is_some(), "{kept} missing: {receipt}");
         }
         assert_eq!(receipt["collectionId"], json!("col-1"));
-        // The point of the whole change: none of the unbounded fields, and
-        // none of the nested actors, survive into the receipt.
+        // None of the unbounded fields or nested actors survive.
         for dropped in ["text", "data", "tasks", "collaboratorIds", "updatedBy"] {
             assert!(
                 receipt.get(dropped).is_none(),
@@ -218,7 +170,6 @@ mod tests {
 
     #[test]
     fn the_receipt_is_a_small_fraction_of_the_response() {
-        // A 46 KB page returned 46 KB of receipt before this projection.
         let mut response = full_response();
         response["text"] = json!("x".repeat(46 * 1024));
         let full = render::render_json_scrubbed(&response).unwrap();

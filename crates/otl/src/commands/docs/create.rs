@@ -1,17 +1,8 @@
 //! `otl docs create`.
 //!
-//! The body comes from a pipe (`cat notes.md | otl docs create ...`) or from
-//! `--file`; the two are equivalent, and `--file` wins when both are on the
-//! table (see [`super::content`] for why that is precedence rather than an
-//! error).
-//!
-//! A body that carries an `otl docs export` frontmatter block has it
-//! removed like everywhere else, but here the block is also a signal: a
-//! file that already names a document is almost certainly meant to be
-//! written BACK to that document, and this command would instead file a
-//! second copy of it. That gets a diagnostic rather than a refusal -
-//! creating a new document from an old one is a real thing to want, and the
-//! command was asked to create.
+//! The body comes from a pipe or from `--file` (see [`super::content`]). A
+//! body carrying an `otl docs export` frontmatter block was probably meant
+//! for `otl docs update`, so creating from it prints a notice.
 
 use anyhow::anyhow;
 use clap::Args;
@@ -101,10 +92,9 @@ pub fn run(cmd: &CreateArgs, mode: OutputMode, overrides: &Overrides) -> Result<
 
 /// Build the `key=value` arguments for `documents.create`.
 ///
-/// Publishing is the default whenever a destination is known, because a
-/// draft is invisible to everyone else and "one command to file a note"
-/// means the note is filed. Without a collection or parent, Outline cannot
-/// publish at all, so the document stays a draft and a diagnostic says so.
+/// Publishes by default when a collection or parent is given. Without one,
+/// Outline cannot publish, so the document stays a draft and a diagnostic
+/// says so.
 fn request_args(cmd: &CreateArgs, text: String) -> Vec<(String, String)> {
     let mut args = vec![("text".to_string(), text)];
     if let Some(title) = &cmd.title {

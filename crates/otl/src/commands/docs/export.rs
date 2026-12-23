@@ -1,20 +1,11 @@
 //! `otl docs export --collection <id> --out <dir>`.
 //!
-//! The collection is enumerated through the engine's auto-pagination (so a
-//! collection larger than one page comes back whole), the document tree is
-//! rebuilt from `parentDocumentId`, and each document is written as one
-//! markdown file whose name went through [`crate::export`].
-//!
-//! Each file opens with the [`super::frontmatter`] block, because a file
-//! name is a sanitized derivative of a title and cannot be turned back into
-//! a document id: without the block, an export is a copy you can read but
-//! never write back. `otl docs create` and `otl docs update` remove the
-//! block again when they read a body, so the round trip does not accumulate
-//! metadata in the document text.
-//!
-//! One document failing does not end the export: failures are collected,
-//! summarized at the end, and turned into exit code 9 (partial failure), so
-//! a backup of 500 documents is not lost to one unreadable one.
+//! The collection is enumerated with auto-pagination, the tree is rebuilt
+//! from `parentDocumentId`, and each document becomes one markdown file
+//! named through [`crate::export`]. Each file opens with the
+//! [`super::frontmatter`] block, since a file name cannot be turned back
+//! into a document id. A failing document does not end the export:
+//! failures are summarized and become exit code 9 (partial failure).
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -122,23 +113,12 @@ pub struct ExportArgs {
 
 /// One document that could not be exported.
 struct Failure {
-    /// The document's id, when it has one.
-    ///
-    /// `None` for a listing row that carried no usable id - which is the
-    /// whole reason that row failed. Distinguishing the two matters to a
-    /// script: `id` is what `documents.info` takes, so handing it a
-    /// stand-in label would produce a confusing local validation error
-    /// instead of "this row never had an id".
-    ///
-    /// Kept RAW where it exists: it is what the caller needs to feed back
-    /// to the API, and the JSON summary carries it verbatim for that
-    /// reason.
+    /// The document's id, raw, so a script can feed it back to the API.
+    /// `None` for a listing row that carried no usable id.
     id: Option<String>,
-    /// How this failure is NAMED to a human - the id, or the position of
-    /// the unusable row in the listing.
-    ///
-    /// Server-controlled text, so the summary quotes it through
-    /// [`text::quote`] rather than printing it as it came.
+    /// How this failure is named to a human: the id, or the row's position
+    /// in the listing. Server-controlled, so the summary quotes it through
+    /// [`text::quote`].
     label: String,
     /// Why it failed (already sanitized: it comes from a `CliError` or an
     /// `io::ErrorKind`, never from raw server text).
@@ -148,8 +128,6 @@ struct Failure {
 /// Run `otl docs export`.
 pub fn run(cmd: &ExportArgs, mode: OutputMode, overrides: &Overrides) -> Result<(), CliError> {
     // Local checks first: a bad output directory must not cost a request.
-    // The canonical path is what everything below joins onto, so an
-    // ancestor symlink is resolved once, up front, and reported.
     let prepared: Prepared = outdir::prepare_out_dir(&cmd.out, cmd.overwrite)?;
     let root = prepared.root;
     let root_dir = Dir::open(root.clone())
@@ -164,18 +142,14 @@ pub fn run(cmd: &ExportArgs, mode: OutputMode, overrides: &Overrides) -> Result<
         stdio::write_diagnostic_line(&format!("exporting {} document(s)...", plan.len()));
     }
     let mut export = Export::new(&session, cmd, &root, &documents);
-    // A row the listing could not identify is a document the server said
-    // exists and this run never fetched. It has to land in the accounting
-    // like any other missing document.
+    // A row the listing could not identify still counts as a missing
+    // document.
     for unusable in plan.unusable() {
         export.fail_unusable(unusable.label(), unusable.reason.to_string());
     }
     export.write_level(&root_dir, &plan, &plan.roots, 0, &mut Names::new());
     export.flush(&root_dir);
-    // The output directory's own NAME is an entry in the directory above
-    // it. When this run created that name, flushing only the directory that
-    // holds the documents would leave the name itself unflushed, and a
-    // crash could take the whole export with it.
+    // Directories this run created have their names in their parents.
     for parent in &prepared.new_entries {
         let outcome = dir::flush_directory(parent);
         export.record_durability(parent, outcome);
@@ -197,14 +171,9 @@ struct Export<'a> {
     /// Unpredictable names for the temporary files documents are written
     /// through.
     temp_names: TempNames,
-    /// Filesystem identity of every file this run has written.
-    ///
-    /// The de-duplication in [`Names`] folds Unicode case and
-    /// normalization, but a filesystem is free to consider even more names
-    /// equivalent. This is the backstop, and it is consulted BEFORE each
-    /// write: if the destination already IS a file this run wrote, the two
-    /// names are one directory entry on this filesystem, and overwriting
-    /// would lose a document that was reported as exported.
+    /// Filesystem identity of every file this run has written. A backstop
+    /// for names the filesystem treats as equal even though [`Names`] does
+    /// not, checked before each write.
     written_ids: HashSet<dir::FileId>,
     /// Why the enumeration stopped short in a way the caller did not ask
     /// for, if it did.
@@ -217,12 +186,8 @@ struct Export<'a> {
     /// True when a directory could not be flushed because this platform
     /// offers no way to do it, as opposed to because the flush failed.
     durability_unconfirmed: bool,
-    /// Directories whose entries could not be flushed to disk.
-    ///
-    /// The files are written and readable; what is unknown is whether they
-    /// survive a crash. A backup that cannot confirm durability must not
-    /// report itself as a clean success, so this reaches the exit code and
-    /// the JSON summary rather than only stderr.
+    /// Directories whose entries could not be flushed to disk. Reaches the
+    /// exit code and the JSON summary, not only stderr.
     undurable: Vec<String>,
 }
 
@@ -247,10 +212,8 @@ impl<'a> Export<'a> {
             undurable: Vec::new(),
             stray: Vec::new(),
             durability_unconfirmed: false,
-            // Only truncation the caller did NOT ask for makes the export
-            // incomplete. `--limit N` stopping at N documents is the
-            // requested outcome and stays exit 0 - the same boundary the
-            // other curated list commands honour.
+            // Only truncation the caller did not ask for makes the export
+            // incomplete; `--limit N` stays exit 0.
             truncated: documents.incomplete().copied(),
             limited: documents.truncation.is_some() && documents.incomplete().is_none(),
         }
@@ -258,14 +221,10 @@ impl<'a> Export<'a> {
 
     /// Write every node of one directory level, recursing into children.
     ///
-    /// `names` is the claimed-name set of `dir`: uniqueness is per
-    /// directory, so two documents with the same title in different parts
-    /// of the tree keep their natural names.
-    ///
-    /// The flattening case (past [`tree::MAX_DEPTH`]) is handled with a
-    /// QUEUE, not recursion: a pathologically deep chain would otherwise
-    /// recurse once per level at the same depth and overflow the stack.
-    /// Recursion depth here is therefore bounded by `MAX_DEPTH`.
+    /// `names` is the claimed-name set of `dir`; uniqueness is per
+    /// directory. Past [`tree::MAX_DEPTH`] children are flattened through a
+    /// queue rather than recursion, so a deep chain cannot overflow the
+    /// stack.
     fn write_level(
         &mut self,
         dir: &Dir,
@@ -309,10 +268,7 @@ impl<'a> Export<'a> {
             Ok(child_dir) => child_dir,
             Err(reason) => {
                 // The whole subtree lives in that directory, so every
-                // document under it failed too. Reporting only the parent
-                // would let the descendants vanish from both stdout and the
-                // summary - exactly the silent loss this command exists to
-                // avoid.
+                // descendant failed too.
                 self.fail(plan.id(node), reason.clone());
                 for descendant in plan.descendants(node) {
                     self.fail(plan.id(descendant), reason.clone());
@@ -331,18 +287,15 @@ impl<'a> Export<'a> {
 
     /// Flush one directory, recording a failure to do so.
     ///
-    /// Also the last time this directory is verified, which is what covers
-    /// a swap performed after the final write into it.
+    /// Also the last verification of this directory.
     fn flush(&mut self, dir: &Dir) {
         self.record_durability(dir.path(), dir.sync());
     }
 
     /// Fold one flush outcome into the run's durability verdict.
     ///
-    /// Three outcomes, kept apart on purpose: flushed, could not be flushed
-    /// (a real failure), and cannot be flushed on this platform (not a
-    /// failure, but not a confirmation either - claiming durability there
-    /// would be a Windows branch pretending to have done the work).
+    /// Flushed, failed, or unconfirmed on this platform (not a failure, not
+    /// a confirmation).
     fn record_durability(&mut self, path: &Path, outcome: Result<Durability, String>) {
         match outcome {
             Ok(Durability::Flushed) => {}
@@ -357,15 +310,11 @@ impl<'a> Export<'a> {
         }
     }
 
-    /// Refuse a destination that IS a file this run already wrote.
+    /// Refuse a destination that is a file this run already wrote.
     ///
-    /// Checked before writing, not after: a `rename` installs a new inode,
-    /// so asking afterwards would compare against an identity that did not
-    /// exist before this write and could never match. Reached when the
-    /// filesystem considers two of our names equivalent even though the
-    /// de-duplication key does not - which is also why `--overwrite` is the
-    /// only mode that needs it, the no-replace link used otherwise refusing
-    /// such a collision outright.
+    /// Checked before writing, because `rename` installs a new inode. Only
+    /// `--overwrite` needs it; the no-replace link refuses such a collision
+    /// itself.
     fn check_not_already_taken(&self, dest: &Path) -> Result<(), String> {
         let Some(existing) = target::existing_identity(dest) else {
             return Ok(());
@@ -407,10 +356,8 @@ impl<'a> Export<'a> {
             Ok(written) => written,
             Err(reason) => return self.fail(id, reason),
         };
-        // Did the destination end up naming the file that was just written?
-        // Compared by identity, not by resolving the path: a directory
-        // swapped during the write and restored afterwards would satisfy a
-        // path check while the document sat somewhere else entirely.
+        // Compared by identity, not by path: a directory swapped and restored
+        // during the write would pass a path check.
         if let Err(reason) = target::confirm_landing(self.root, &written.path, written.id) {
             return self.fail(id, reason);
         }
@@ -426,11 +373,8 @@ impl<'a> Export<'a> {
 
     /// Report a temporary file that outlived a successful publish.
     ///
-    /// Not a failed export - the document is exactly where it belongs - but
-    /// the leftover name is a second link to it, so the output tree holds a
-    /// hidden full copy of the document. Worth saying out loud and worth
-    /// putting in the JSON, without turning a correct export into a failed
-    /// one.
+    /// Not a failure, but the leftover is a hidden full copy of the
+    /// document, so it is warned about and listed in the JSON.
     fn record_stray(&mut self, stray: Option<&Path>) {
         let Some(stray) = stray else {
             return;
@@ -446,19 +390,10 @@ impl<'a> Export<'a> {
     /// The file contents for one document: the frontmatter block, then the
     /// markdown with a title heading.
     ///
-    /// Outline keeps the title out of `text`, and the file name is a
-    /// sanitized derivative, so the heading is what preserves the real
-    /// title. It is not added when the body already opens with one. The
-    /// heading stays even though the block also carries the title: the
-    /// block is for a sync script, the heading is what a markdown reader
-    /// renders, and dropping either would cost the other's reader.
-    ///
-    /// A response with NO `text` field (or a null one) is an error, not an
-    /// empty document: writing a file holding only the title would record
-    /// data loss as a successful export. `docs view` only warns about the
-    /// same response because it has nothing to corrupt - here the file on
-    /// disk is the artifact. An empty STRING is honoured as written: an
-    /// empty document is a real thing.
+    /// Outline keeps the title out of `text`, so a heading is added unless
+    /// the body already opens with one. A missing or null `text` is an
+    /// error, since the file would look like an empty document; an empty
+    /// string is written as is.
     fn fetch_markdown(&self, id: &str) -> Result<String, CliError> {
         let args = [("id".to_string(), id.to_string())];
         let document = self.session.call_data(INFO_OPERATION, &args)?;
@@ -501,8 +436,7 @@ impl<'a> Export<'a> {
 
     /// Record a listing row that never became a document.
     ///
-    /// No id, because not having one is why it failed; the label carries
-    /// the row's position instead.
+    /// No id; the label carries the row's position instead.
     fn fail_unusable(&mut self, label: String, reason: String) {
         self.record_failure(None, label, reason);
     }
@@ -526,14 +460,8 @@ impl<'a> Export<'a> {
 
     /// Print the result and pick the exit status.
     ///
-    /// Exit 9 (partial failure) covers every way an export can come out
-    /// short of what it promised: individual documents that could not be
-    /// written, an enumeration that never listed every document in the
-    /// first place, and directories whose entries could not be flushed to
-    /// disk. The last two are the dangerous ones, because the output
-    /// directory looks perfectly healthy - nothing in it says that
-    /// documents 10,001 and beyond were never requested, or that the names
-    /// of the files in it may not survive a power loss.
+    /// Exit 9 (partial failure) covers failed documents, a truncated
+    /// enumeration, and directories that could not be flushed to disk.
     fn finish(self, mode: OutputMode) -> Result<(), CliError> {
         match mode {
             OutputMode::Json => self.print_json()?,
@@ -545,9 +473,6 @@ impl<'a> Export<'a> {
             self.root.display()
         ));
         if self.durability_unconfirmed {
-            // Said once, plainly: the files are written, and this platform
-            // gives no way to confirm that their names survive a crash.
-            // Silence here would read as a confirmation.
             stdio::write_diagnostic_line(
                 "notice: this platform cannot flush a directory through the \
                  standard library, so whether the exported file names survive \
@@ -562,10 +487,8 @@ impl<'a> Export<'a> {
         Err(CliError::partial(anyhow!("{}", reasons.join("\n"))))
     }
 
-    /// The durability verdict, as a JSON tri-state.
-    ///
-    /// `None` becomes `null`: this platform cannot flush a directory, so
-    /// neither `true` nor `false` would be a statement anything checked.
+    /// The durability verdict, as a JSON tri-state. `None` (`null`) means
+    /// this platform cannot flush a directory.
     fn durable(&self) -> Option<bool> {
         if !self.undurable.is_empty() {
             return Some(false);
@@ -582,9 +505,6 @@ impl<'a> Export<'a> {
     }
 
     /// Every way this run fell short of what it promised, in words.
-    ///
-    /// Empty means the export delivered everything it was asked for, and
-    /// durably.
     fn shortfalls(&self) -> Vec<String> {
         let mut reasons: Vec<String> = Vec::new();
         if !self.undurable.is_empty() {
@@ -626,29 +546,7 @@ impl<'a> Export<'a> {
 
     /// A machine-readable summary of the whole export.
     ///
-    /// Three separate facts, because collapsing them would mislead:
-    ///
-    /// - `complete`: the export delivered everything it was asked for. This
-    ///   is the field a backup script branches on.
-    /// - `enumeration_truncated`: the listing stopped before the collection
-    ///   was exhausted for a reason the caller did NOT ask for. The one
-    ///   shortfall the file tree cannot reveal on its own.
-    /// - `limit_reached`: `--limit` stopped the listing. Not a failure - it
-    ///   is what was requested - but a script asking "is this the whole
-    ///   collection?" needs `complete && !limit_reached`.
-    /// - `durable`: `true` when every directory written was flushed to
-    ///   disk, `false` when a flush was attempted and failed, and `null`
-    ///   when this platform cannot flush a directory at all. `null` is not
-    ///   a formality: reporting `true` there would be claiming a guarantee
-    ///   nothing checked.
-    /// - `stray`: temporary files that survived a successful publish. Each
-    ///   is a complete copy of a document sitting in the output tree under
-    ///   a hidden name.
-    /// - `failed[]`: `id` is the document id and is `null` for a listing
-    ///   row that never had one - so a script can retry exactly the
-    ///   entries where `id != null` and report the rest. `label` is the
-    ///   human-readable name of the same failure (the id, or the row's
-    ///   position in the listing).
+    /// The fields are documented in the command's `after_long_help`.
     fn print_json(&self) -> Result<(), CliError> {
         let payload = serde_json::json!({
             "out": self.root.display().to_string(),

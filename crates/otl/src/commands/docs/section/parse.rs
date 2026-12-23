@@ -1,16 +1,9 @@
 //! Finding a document's headings, and the span each one owns.
 //!
-//! # What counts as a heading
-//!
-//! ATX headings (`#` through `######`) outside fenced code blocks, which is
-//! what Outline's editor produces. Fences are tracked so that a `#` comment
-//! inside a shell example is never mistaken for a heading - the failure
-//! that would matter most, because it would put a section boundary in the
-//! middle of a code block and splice a document there.
-//!
-//! Setext headings (an `===` or `---` underline) are not recognized. The
-//! consequence is that such a heading is not offered as an address, which
-//! is a refusal to act rather than acting in the wrong place.
+//! Only ATX headings (`#` through `######`) outside fenced code blocks
+//! count, which is what Outline's editor produces. Fences are tracked so a
+//! `#` comment in a shell example never splits a section. Setext headings
+//! are not recognized, so they are never offered as an address.
 
 use std::ops::Range;
 
@@ -36,17 +29,12 @@ pub struct Heading {
     /// Byte offset just past the section, exclusive.
     ///
     /// The section runs to the next heading of the same or a higher level,
-    /// so a parent section contains its children. That is the reading of
-    /// "this section" that matches how a document is edited: replacing a
-    /// chapter replaces what is under it.
+    /// so a parent section contains its children.
     pub end: usize,
 }
 
 impl Heading {
-    /// The address that resolves to exactly this heading.
-    ///
-    /// This is the string [`super::resolve`] is meant to be handed back, so
-    /// it is built in the same vocabulary that parses.
+    /// The address that [`super::resolve`] maps back to exactly this heading.
     pub fn path(&self) -> String {
         let mut path = String::new();
         for (_, title) in &self.ancestors {

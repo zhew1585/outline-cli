@@ -77,11 +77,8 @@ pub fn run(cmd: &SearchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
     let session = Session::open(overrides)?;
     let mut args = vec![("query".to_string(), cmd.query.clone())];
     if let Some(collection) = &cmd.collection {
-        // The vendored spec marks `collectionId` deprecated in favour of
-        // the structured `filters` array, which cannot be expressed as a
-        // `key=value` argument at all. Until the CLI grows a filter
-        // builder, this is the only scalar way to scope a search; `otl api
-        // documents.search --body @filter.json` covers the rest.
+        // The spec deprecates `collectionId` for a `filters` array, which
+        // cannot be a `key=value` argument; this is the only scalar scope.
         args.push(("collectionId".to_string(), collection.clone()));
     }
     let hits = session.call_rows(OPERATION, &args, cmd.limit)?;
@@ -92,11 +89,8 @@ pub fn run(cmd: &SearchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
             stdio::write_data_line(&table(&hits.items, &names))?;
         }
     }
-    // The hits are already on stdout: they are real results and worth
-    // having. But the CLI stopped before the server ran out of them for a
-    // reason the caller never asked for, so the exit code has to say the
-    // result set is short - a stderr warning alone is invisible to
-    // `otl docs search ... --json | jq`.
+    // The hits are already printed, but a truncation the caller did not ask
+    // for must reach the exit code, not only stderr.
     match hits.incomplete() {
         Some(truncation) => Err(session::incomplete_error("the search result", truncation)),
         None => Ok(()),
@@ -133,11 +127,8 @@ fn collection_label(hit: &Value, names: &HashMap<String, String>) -> String {
 
 /// Resolve collection ids to names, best effort.
 ///
-/// A search result names its collection by id only, which is unreadable in
-/// a terminal, so one extra (auto-paginated) list call maps ids to names.
-/// It is skipped entirely when no hit has a collection, and a failure is a
-/// warning rather than an error: the ids are still shown, and a search must
-/// not fail because the collection index could not be read.
+/// One extra list call, skipped when no hit has a collection. A failure is
+/// a warning and the raw ids are shown instead.
 fn collection_names(session: &Session, hits: &[Value]) -> HashMap<String, String> {
     let wanted = hits
         .iter()
@@ -146,10 +137,8 @@ fn collection_names(session: &Session, hits: &[Value]) -> HashMap<String, String
         return HashMap::new();
     }
     match session.call_rows(COLLECTIONS_OPERATION, &[], None) {
-        // A truncated collection index only costs readability here (some
-        // cells fall back to raw ids), so it is not escalated: the names are
-        // decoration on top of the real result, and `call_rows` has already
-        // warned on stderr.
+        // A truncated index only costs readability, so it is not escalated;
+        // `call_rows` has already warned.
         Ok(collections) => collections
             .items
             .iter()

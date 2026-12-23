@@ -1,25 +1,14 @@
 //! Expressing "this span becomes this text" as the smallest safe write.
 //!
-//! # Why widening can give up, and what happens then
-//!
-//! A body can defeat the search for a unique anchor: a section repeated
-//! verbatim in a document that is itself repetitive may need most of the
-//! page before it is unique, at which point `findText` plus its replacement
-//! is larger than the new body alone. [`Edit::Replace`] is the answer, and
-//! it is not a fallback in the sense of being worse - it is the same write,
-//! expressed the other way, and `lastRevision` makes it exactly as safe.
-//! Only the number of bytes on the wire differs, and the caller is told
-//! which one it got.
+//! When widening finds no unique anchor, the edit becomes [`Edit::Replace`]:
+//! the same write sent as a whole body, equally safe under `lastRevision`.
 
 use std::ops::Range;
 
 use super::parse::Heading;
 
 /// How far the anchor may grow before [`Edit::Replace`] is preferred.
-///
-/// Each step is one line in one direction. Forty covers every real
-/// repetition (a duplicated heading, a boilerplate table) while keeping the
-/// pathological case from walking a 1.5 MB body a line at a time.
+/// Each step is one line in one direction.
 const MAX_WIDENING_STEPS: usize = 40;
 
 /// How a section edit is expressed to `documents.update`.
@@ -27,9 +16,7 @@ const MAX_WIDENING_STEPS: usize = 40;
 pub enum Edit {
     /// `editMode=patch`: only the anchor and its replacement travel.
     ///
-    /// `find_text` is guaranteed to occur exactly once in the body it was
-    /// computed from, which is what makes the server's string match
-    /// unambiguous.
+    /// `find_text` occurs exactly once in the body it was computed from.
     Patch {
         find_text: String,
         replacement: String,
@@ -40,14 +27,9 @@ pub enum Edit {
 
 /// Replace one section's text, heading line included.
 ///
-/// The heading travels with the body deliberately: it is what makes
-/// renaming a heading, or changing its level, expressible at all, and it
-/// keeps this the exact inverse of reading the section - the bytes handed
-/// back are the bytes that were read.
-///
-/// The separation that followed the old section is preserved rather than
-/// taken from the new text, so a replacement written without a trailing
-/// blank line cannot weld its section onto the next heading.
+/// The heading is part of the body, so a section can be renamed and this
+/// is the inverse of reading it. The blank lines after the old section are
+/// kept, so the replacement cannot weld onto the next heading.
 pub fn replace(text: &str, heading: &Heading, body: &str) -> Edit {
     let original = &text[heading.range()];
     let trailing = original.len() - original.trim_end_matches('\n').len();
@@ -101,9 +83,7 @@ fn edit(text: &str, range: Range<usize>, section: &str) -> Edit {
 
 /// Whether `needle` occurs exactly once in `haystack`.
 ///
-/// Counts every starting position, including overlapping ones, and stops at
-/// the second: "at most one place this could land" is the question, and an
-/// overlapping second occurrence is still a second place.
+/// Overlapping occurrences count; the scan stops at the second.
 fn is_unique(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;

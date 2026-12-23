@@ -1,29 +1,15 @@
 //! Turning a caller's string into one heading, and saying why when it does
 //! not.
 //!
-//! # Why matching never falls back to a substring
-//!
-//! An address that half-matches the wrong section is the one outcome worth
-//! more than an extra round trip. So matching is exact, then
-//! case-insensitive, and then it stops - and the refusal carries the
-//! document's own outline, so the retry is informed rather than another
-//! guess. One extra command is cheap; editing the wrong chapter is not.
-//!
-//! # Why a rejected anchor gets to name sections
-//!
-//! [`locate`] exists so that a refused `--find-text` can say *which
-//! sections* its matches fall in, not merely how many there were. A
-//! local-file editor cannot do that - a string is all it has - while here
-//! the heading tree is already parsed. That difference is what turns "3
-//! matches" into a next step.
+//! Matching is exact, then case-insensitive, and never a substring: editing
+//! the wrong section is worse than a retry. A refusal lists the document's
+//! outline so the retry is informed. [`locate`] lets a refused
+//! `--find-text` name the sections its matches fall in.
 
 use super::parse::Heading;
 use super::PATH_SEPARATOR;
 
 /// How many positions an error message lists before it summarizes.
-///
-/// Long enough that a real document's whole outline fits, short enough that
-/// a pathological body cannot turn one refusal into a page of output.
 const MAX_LISTED: usize = 40;
 
 /// Why an address did not name exactly one section.
@@ -127,10 +113,8 @@ pub struct Location {
     pub section: Option<String>,
 }
 
-/// Every place `needle` occurs, with the section each one falls in.
-///
-/// Stops after `limit` matches: the count is for a message, and a message
-/// that lists ten thousand positions is not one.
+/// Every place `needle` occurs, with the section each one falls in, up to
+/// `limit` matches.
 pub fn locate(text: &str, needle: &str, found: &[Heading], limit: usize) -> Vec<Location> {
     let mut located = Vec::new();
     if needle.is_empty() {
@@ -167,8 +151,8 @@ pub fn locate(text: &str, needle: &str, found: &[Heading], limit: usize) -> Vec<
 
 /// The message for an address that did not name exactly one section.
 ///
-/// `flag` is the flag that carried the address, so the same builder serves
-/// `--section` and `--delete-section` without either one guessing.
+/// `flag` is the flag that carried the address (`--section` or
+/// `--delete-section`).
 pub fn unresolved_message(
     flag: &str,
     address: &str,
@@ -215,8 +199,8 @@ pub fn unresolved_message(
 
 /// One line per heading: where it is, and the address that names it.
 ///
-/// Every line is scrubbed and folded to one line, because heading text is
-/// server data being interpolated into a message bound for a terminal.
+/// Each line is scrubbed and folded to one line: heading text is server
+/// data bound for a terminal.
 fn catalogue(listed: &[&Heading]) -> String {
     listed
         .iter()
