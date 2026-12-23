@@ -92,7 +92,7 @@ impl Call<'_> {
 
 /// GET a JSON document from an OAuth endpoint.
 pub fn get_json(http: &Client, call: Call<'_>) -> Result<Value, OAuthError> {
-    send(http, call, http.get(call.url))
+    send(call, http.get(call.url))
 }
 
 /// POST an `application/x-www-form-urlencoded` request, as RFC 6749
@@ -102,12 +102,12 @@ pub fn post_form(
     call: Call<'_>,
     form: &[(&str, &str)],
 ) -> Result<Value, OAuthError> {
-    send(http, call, http.post(call.url).form(form))
+    send(call, http.post(call.url).form(form))
 }
 
 /// POST a JSON request, as RFC 7591 requires for client registration.
 pub fn post_json(http: &Client, call: Call<'_>, body: &Value) -> Result<Value, OAuthError> {
-    send(http, call, http.post(call.url).json(body))
+    send(call, http.post(call.url).json(body))
 }
 
 /// DELETE a resource with a bearer credential, as RFC 7592 requires.
@@ -115,15 +115,14 @@ pub fn delete_authorized(http: &Client, call: Call<'_>, bearer: &str) -> Result<
     let request = http
         .delete(call.url)
         .header(AUTHORIZATION, format!("Bearer {bearer}"));
-    send(http, call, request).map(|_| ())
+    send(call, request).map(|_| ())
 }
 
 /// Run one request and turn its outcome into a JSON value or a typed error.
 ///
 /// An empty body is `Value::Null` rather than an error: revocation and
 /// registration deletion legitimately answer 200/204 with nothing.
-fn send(http: &Client, call: Call<'_>, request: RequestBuilder) -> Result<Value, OAuthError> {
-    let _ = http;
+fn send(call: Call<'_>, request: RequestBuilder) -> Result<Value, OAuthError> {
     let response = request
         .header(ACCEPT, "application/json")
         .send()

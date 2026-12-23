@@ -108,7 +108,7 @@ pub fn run(args: &FetchArgs, mode: OutputMode, overrides: &Overrides) -> Result<
     };
     match payload {
         Payload::Server(value) => output::emit_server(&value, mode),
-        Payload::Authored(value) => output::emit_authored(&value, mode),
+        Payload::Authored(value) => output::emit_authored(&value),
     }
 }
 
@@ -140,7 +140,6 @@ fn extract_id(raw: &str) -> Result<String, CliError> {
     url.path_segments()
         .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))
         .map(str::to_string)
-        .filter(|id| !id.is_empty())
         .ok_or_else(|| CliError::usage(anyhow!("the resource URL contains no identifier")))
 }
 

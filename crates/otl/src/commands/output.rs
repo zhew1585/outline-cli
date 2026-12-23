@@ -21,8 +21,7 @@ pub fn emit_server(value: &Value, mode: OutputMode) -> Result<(), CliError> {
 
 /// Emit an object this CLI built, as JSON with every string scrubbed, in
 /// every output mode.
-pub fn emit_authored(value: &Value, mode: OutputMode) -> Result<(), CliError> {
-    let _ = mode;
+pub fn emit_authored(value: &Value) -> Result<(), CliError> {
     stdio::write_data_line(&authored(value)?)
 }
 
