@@ -6,6 +6,12 @@ This project is pre-1.0: breaking changes may land in a minor release until 1.0.
 `otl api <operation>` is explicitly excluded from that promise — its shape is the server's, not this CLI's.
 The curated commands, the exit-code table and the `--json` shapes are the contract.
 
+## 0.2.1 - 2026-12-23
+
+- `otl auth login` works when the browser runs on another machine.
+  The redirect to the loopback port cannot arrive there, so paste the address of the page that fails to load into the terminal instead.
+  Only the full address is accepted, and its `state` is checked as on the loopback path.
+
 ## 0.2.0 - 2026-12-23
 
 - Linux x86_64 is built, as one statically linked musl binary (`x86_64-unknown-linux-musl`) beside the two macOS ones.

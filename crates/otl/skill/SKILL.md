@@ -1,7 +1,7 @@
 ---
 name: outline-cli
 description: Work with an Outline knowledge base from the shell using the `otl` CLI - search, read, create, update and export documents and collections, call any Outline API operation by name, and discover each operation's request and response contract offline. Use when the user mentions Outline, a wiki/knowledge-base document, an Outline URL or document id, or when `otl` is installed and the task involves reading or writing docs. Also use when `otl` reports an authentication, configuration or exit-code failure and the user needs to be guided through authorization.
-version: 1.3.0
+version: 1.3.1
 metadata:
   produced_by: outline-cli (otl)
   install: otl skill install
@@ -43,7 +43,9 @@ the copy installed here and says when to re-run `otl skill install`.
    is real but incomplete; never report it as success.
 6. **Ask the user for anything interactive.** `otl auth login` opens a browser
    and waits for a redirect. Prefer `otl auth login --no-browser` and hand the
-   printed URL to the user rather than trying to complete a consent screen.
+   printed URL to the user rather than trying to complete a consent screen. If
+   their browser is on another machine, the redirect page fails to load there:
+   they paste its address into the waiting `otl`, on its stdin.
 7. **Do not retry rate limits by hand.** The CLI backs off on 429 internally;
    exit code 8 means the budget was already exhausted.
 8. **Discover contracts, do not guess field names.** `otl api describe

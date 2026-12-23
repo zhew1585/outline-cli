@@ -1,11 +1,13 @@
-//! Reading and answering one HTTP request on the loopback callback.
+//! Judging a redirect, whether it reaches the loopback callback as an HTTP
+//! request or is pasted at the terminal.
 //!
-//! [`crate::auth::loopback`] owns the listener and the wait loop. Two
+//! [`crate::auth::loopback`] owns the listener and the wait loop. Three
 //! properties matter here:
 //!
 //! - [`read_request_target`] budgets the whole request line, not each read,
 //!   so a peer trickling one byte per second cannot hold a handler.
-//! - [`finish`] compares `state` before it looks at the code.
+//! - [`verdict`] compares `state` before it looks at the code.
+//! - Both paths share [`verdict`], so they cannot drift apart.
 
 use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
@@ -15,6 +17,7 @@ use reqwest::Url;
 
 use crate::auth::error::OAuthError;
 use crate::auth::loopback::{CALLBACK_HOST, CALLBACK_PATH};
+use crate::stdio;
 
 /// Maximum bytes read from one request line.
 const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
@@ -51,31 +54,65 @@ pub fn handle(
         respond(stream, "404 Not Found", "Not the otl callback.");
         return None;
     };
-    Some(finish(stream, redirect, expected_state))
-}
-
-/// Validate one redirect and turn it into a code or a typed failure.
-fn finish(
-    stream: &TcpStream,
-    redirect: Redirect,
-    expected_state: &str,
-) -> Result<String, OAuthError> {
-    // State first: nothing else in the query may be acted on before it.
-    if redirect.state.as_deref() != Some(expected_state) {
-        respond(
-            stream,
+    let outcome = verdict(redirect, expected_state);
+    let (status, message) = match &outcome {
+        Ok(_) => (
+            "200 OK",
+            "Signed in. You can close this tab and go back to the terminal.",
+        ),
+        Err(OAuthError::StateMismatch) => (
             "400 Bad Request",
             "State mismatch: this redirect did not come from the otl login \
-                 that is running. Nothing was exchanged.",
+             that is running. Nothing was exchanged.",
+        ),
+        Err(OAuthError::AuthorizationDenied { .. }) => (
+            "200 OK",
+            "Authorization was not granted. You can close this tab.",
+        ),
+        Err(_) => ("400 Bad Request", "Redirect carried no code."),
+    };
+    respond(stream, status, message);
+    Some(outcome)
+}
+
+/// Judge one line pasted at the terminal: `Some` ends the wait as the HTTP
+/// callback would, `None` keeps waiting.
+///
+/// Only a full callback address is accepted, so the state check still
+/// applies. A line that is not one, or that belongs to an earlier attempt,
+/// gets a hint on stderr. Nothing pasted is ever echoed back.
+pub fn judge_paste(line: &str, expected_state: &str) -> Option<Result<String, OAuthError>> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let Some(redirect) = Url::parse(line).ok().as_ref().and_then(redirect_from) else {
+        stdio::write_diagnostic_line(
+            "That is not the callback address. Paste the whole address of the \
+             page that failed to load, starting with http://127.0.0.1.",
         );
+        return None;
+    };
+    match verdict(redirect, expected_state) {
+        Err(OAuthError::StateMismatch) => {
+            stdio::write_diagnostic_line(
+                "That address is from another sign-in attempt. Paste the one \
+                 from this attempt.",
+            );
+            None
+        }
+        outcome => Some(outcome),
+    }
+}
+
+/// Judge a redirect against the login that is running: its code, or why
+/// there is none.
+fn verdict(redirect: Redirect, expected_state: &str) -> Result<String, OAuthError> {
+    // State first: nothing else in the query may be acted on before it.
+    if redirect.state.as_deref() != Some(expected_state) {
         return Err(OAuthError::StateMismatch);
     }
     if let Some(code) = redirect.error {
-        respond(
-            stream,
-            "200 OK",
-            "Authorization was not granted. You can close this tab.",
-        );
         return Err(OAuthError::AuthorizationDenied {
             code: sanitize_redirect_text(&code),
             detail: match redirect.description {
@@ -84,22 +121,9 @@ fn finish(
             },
         });
     }
-    match redirect.code {
-        Some(code) => {
-            respond(
-                stream,
-                "200 OK",
-                "Signed in. You can close this tab and go back to the terminal.",
-            );
-            Ok(code)
-        }
-        None => {
-            respond(stream, "400 Bad Request", "Redirect carried no code.");
-            Err(OAuthError::Callback {
-                reason: "the redirect carried neither a code nor an error".to_string(),
-            })
-        }
-    }
+    redirect.code.ok_or_else(|| OAuthError::Callback {
+        reason: "the redirect carried neither a code nor an error".to_string(),
+    })
 }
 
 /// Read the request target out of an HTTP request line.
@@ -142,6 +166,12 @@ fn parse_redirect(target: &str) -> Option<Redirect> {
     // A request target is path-relative; give it a base so a real URL
     // parser can handle the query, including percent-encoding.
     let url = Url::parse(&format!("http://{CALLBACK_HOST}{target}")).ok()?;
+    redirect_from(&url)
+}
+
+/// Read the redirect parameters out of a callback URL, or `None` if it is
+/// not the callback path.
+fn redirect_from(url: &Url) -> Option<Redirect> {
     if url.path() != CALLBACK_PATH {
         return None;
     }
@@ -226,6 +256,50 @@ mod tests {
         assert!(!cleaned.contains('\u{1b}'), "{cleaned}");
         assert!(!cleaned.contains('\u{200b}'), "{cleaned}");
         assert!(!cleaned.contains('\n'), "{cleaned}");
+    }
+    #[test]
+    fn a_pasted_callback_address_yields_its_code() {
+        let outcome = judge_paste(
+            "  http://127.0.0.1:8586/callback?code=abc%2Fdef&state=xyz\r\n",
+            "xyz",
+        );
+        assert_eq!(outcome.unwrap().unwrap(), "abc/def");
+    }
+    #[test]
+    fn a_pasted_address_from_another_attempt_keeps_the_wait_going() {
+        let pasted = "http://127.0.0.1:8586/callback?code=abc&state=stale";
+        assert!(judge_paste(pasted, "xyz").is_none());
+    }
+    #[test]
+    fn pasted_text_that_is_not_a_callback_address_keeps_the_wait_going() {
+        for pasted in [
+            "",
+            "   ",
+            "abc",
+            "127.0.0.1:8586/callback?code=abc&state=xyz",
+            "http://127.0.0.1:8586/other?code=abc&state=xyz",
+        ] {
+            assert!(judge_paste(pasted, "xyz").is_none(), "{pasted:?}");
+        }
+    }
+    #[test]
+    fn a_pasted_denial_with_the_right_state_ends_the_login() {
+        let outcome = judge_paste(
+            "http://127.0.0.1:8586/callback?error=access_denied&state=xyz",
+            "xyz",
+        );
+        assert!(
+            matches!(
+                outcome,
+                Some(Err(OAuthError::AuthorizationDenied { ref code, .. })) if code == "access_denied"
+            ),
+            "{outcome:?}"
+        );
+    }
+    #[test]
+    fn a_pasted_denial_with_the_wrong_state_is_ignored() {
+        let pasted = "http://127.0.0.1:8586/callback?error=access_denied&state=stale";
+        assert!(judge_paste(pasted, "xyz").is_none());
     }
     #[test]
     fn redirect_text_is_length_capped() {

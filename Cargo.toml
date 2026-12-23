@@ -57,8 +57,9 @@ fs4 = "1.1"
 # Terminal echo suppression for interactive API key entry.
 rpassword = "7"
 # O_NOFOLLOW / O_NONBLOCK and fstat on a credential file, to refuse a
-# symlinked or non-regular path without a TOCTOU window or `unsafe`.
-rustix = { version = "1.1", features = ["fs", "process"] }
+# symlinked or non-regular path without a TOCTOU window or `unsafe`. Also
+# polls stdin and checks the foreground for `auth login`'s pasted address.
+rustix = { version = "1.1", features = ["event", "fs", "process", "termios"] }
 # On-disk IR cache written by `spec sync`. bincode 2.x with the `serde`
 # feature; 3.0.0 on crates.io is an empty placeholder release.
 bincode = { version = "2.0", features = ["serde"] }

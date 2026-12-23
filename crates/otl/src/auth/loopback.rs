@@ -1,5 +1,9 @@
 //! The loopback redirect listener that catches the authorization code.
 //!
+//! When the browser runs on another machine its redirect never reaches the
+//! listener, so the address it failed to load can be pasted at the terminal
+//! instead. Whichever arrives first wins.
+//!
 //! A pre-registered client can only use the redirect URIs registered with
 //! it, so it binds the fixed [`CALLBACK_PORTS`] in order. A client `otl`
 //! registers itself binds an ephemeral port and registers that exact URI.
@@ -7,6 +11,7 @@
 //! The listener binds `127.0.0.1` literally: `localhost` may resolve to
 //! `::1`, and `0.0.0.0` would expose the authorization code to the network.
 
+use std::io::BufRead;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
@@ -14,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::Url;
 
-use crate::auth::callback_request::handle;
+use crate::auth::callback_request::{handle, judge_paste};
 use crate::auth::error::OAuthError;
 
 /// Loopback address the callback listener binds. Literal, never resolved.
@@ -133,7 +138,8 @@ impl CallbackServer {
         &self.redirect_uri
     }
 
-    /// Wait for the redirect and return its authorization code.
+    /// Wait for the redirect, or for its address pasted on `pasted`, and
+    /// return its authorization code.
     ///
     /// `state` is compared before the code is read out of the query, so a
     /// redirect from another login attempt never has its code exchanged.
@@ -143,9 +149,15 @@ impl CallbackServer {
     /// redirect. A flood can delay the callback, bounded by the listen
     /// backlog times [`SATURATED_REQUEST_BUDGET`], but cannot make it go
     /// unread.
-    pub fn wait_for_code(&self, state: &str, timeout: Duration) -> Result<String, OAuthError> {
+    pub fn wait_for_code(
+        &self,
+        state: &str,
+        timeout: Duration,
+        pasted: impl BufRead + Send + 'static,
+    ) -> Result<String, OAuthError> {
         let deadline = Instant::now() + timeout;
         let (sender, outcomes) = mpsc::channel();
+        read_pastes(pasted, state, sender.clone());
         while Instant::now() < deadline {
             if let Some(outcome) = collect(&outcomes) {
                 return outcome;
@@ -235,6 +247,32 @@ impl CallbackServer {
             }),
         }
     }
+}
+
+/// Judge each pasted line on a detached thread, one more producer for the
+/// wait.
+///
+/// Never joined: it ends at the first verdict, or quietly at EOF or a read
+/// error, and the listener keeps waiting either way.
+fn read_pastes(
+    pasted: impl BufRead + Send + 'static,
+    state: &str,
+    sender: mpsc::Sender<Result<String, OAuthError>>,
+) {
+    let expected = state.to_string();
+    // Without the thread the browser redirect still works, so a failed
+    // spawn only costs the paste.
+    let _ = std::thread::Builder::new()
+        .name("otl-oauth-paste".to_string())
+        .spawn(move || {
+            for line in pasted.split(b'\n') {
+                let Ok(line) = line else { return };
+                if let Some(outcome) = judge_paste(&String::from_utf8_lossy(&line), &expected) {
+                    let _ = sender.send(outcome);
+                    return;
+                }
+            }
+        });
 }
 
 /// Take the first outcome a handler has produced, if any.
@@ -374,7 +412,7 @@ mod tests {
             send_callback(port);
         });
 
-        let outcome = server.wait_for_code("state", Duration::from_secs(20));
+        let outcome = server.wait_for_code("state", Duration::from_secs(20), std::io::empty());
         stop.store(true, Ordering::Relaxed);
         drop(held);
         assert_eq!(
@@ -398,7 +436,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 // Long enough to outlive the observation below.
-                let _ = server.wait_for_code("state", REQUEST_BUDGET * 4);
+                let _ = server.wait_for_code("state", REQUEST_BUDGET * 4, std::io::empty());
             });
 
             let held = trickle(port, &stop).expect("local connect");
@@ -459,7 +497,7 @@ mod tests {
             "the budget is too generous for this to prove anything"
         );
         let code = server
-            .wait_for_code("state", budget)
+            .wait_for_code("state", budget, std::io::empty())
             .expect("a silent peer must not starve the real redirect");
         assert_eq!(code, "real-code");
         drop(stalled);
@@ -480,7 +518,7 @@ mod tests {
         let budget = Duration::from_millis(300);
         let started = Instant::now();
         let error = server
-            .wait_for_code("state", budget)
+            .wait_for_code("state", budget, std::io::empty())
             .expect_err("no redirect is coming");
         let elapsed = started.elapsed();
 
@@ -527,7 +565,7 @@ mod tests {
         });
 
         let code = server
-            .wait_for_code("state", Duration::from_secs(20))
+            .wait_for_code("state", Duration::from_secs(20), std::io::empty())
             .expect("stray connections must not defeat the real redirect");
         assert_eq!(code, "real-code");
     }
@@ -568,7 +606,7 @@ mod tests {
         });
 
         let code = server
-            .wait_for_code("state", Duration::from_secs(20))
+            .wait_for_code("state", Duration::from_secs(20), std::io::empty())
             .expect("stray GETs must not defeat the real redirect");
         assert_eq!(code, "real-code");
     }
@@ -580,7 +618,7 @@ mod tests {
         let budget = Duration::from_millis(200);
         let started = Instant::now();
         let error = server
-            .wait_for_code("state", budget)
+            .wait_for_code("state", budget, std::io::empty())
             .expect_err("no redirect is coming");
         assert!(
             matches!(error, OAuthError::CallbackTimeout { .. }),
@@ -594,10 +632,46 @@ mod tests {
     }
 
     #[test]
+    fn a_pasted_address_completes_the_wait_without_the_redirect() {
+        // Junk and a stale address first: neither may end the login.
+        let server = CallbackServer::bind_ephemeral().expect("loopback bind");
+        let uri = server.redirect_uri().to_string();
+        let pasted = format!(
+            "\nnot a url\n{uri}?code=old-code&state=stale\n{uri}?code=real-code&state=state\n"
+        );
+        let code = server
+            .wait_for_code(
+                "state",
+                Duration::from_secs(5),
+                std::io::Cursor::new(pasted),
+            )
+            .expect("the pasted address must complete the login");
+        assert_eq!(code, "real-code");
+    }
+
+    #[test]
+    fn the_redirect_still_wins_when_nothing_useful_is_pasted() {
+        let server = CallbackServer::bind_ephemeral().expect("loopback bind");
+        let port = port_of(server.redirect_uri()).expect("a bound port");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            send_callback(port);
+        });
+        let code = server
+            .wait_for_code(
+                "state",
+                Duration::from_secs(10),
+                std::io::Cursor::new("garbage\n"),
+            )
+            .expect("input that ends early must not end the wait");
+        assert_eq!(code, "real-code");
+    }
+
+    #[test]
     fn waiting_times_out_without_a_redirect() {
         let server = CallbackServer::bind_ephemeral().expect("loopback bind");
         let error = server
-            .wait_for_code("state", Duration::from_millis(120))
+            .wait_for_code("state", Duration::from_millis(120), std::io::empty())
             .expect_err("no browser is coming");
         assert!(
             matches!(error, OAuthError::CallbackTimeout { .. }),

@@ -1,6 +1,10 @@
 //! The `otl auth login` flow: discovery, client acquisition, browser
 //! consent, code exchange, storage.
 //!
+//! The code comes back through the loopback redirect, or, when the browser
+//! runs on another machine, through the failed page's address pasted on
+//! stdin.
+//!
 //! Ordering matters in two places:
 //!
 //! - the callback port is bound before a client is registered, because a
@@ -8,11 +12,14 @@
 //! - a new registration is persisted before the browser step, because its
 //!   `registration_access_token` is the only way to delete it again.
 
+use std::io::{BufReader, IsTerminal, Read};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::blocking::Client as HttpClient;
+use rustix::event::{PollFd, PollFlags, Timespec};
 
 use crate::auth::client_acquisition::acquire_client;
 use crate::auth::credentials::{ClientRegistration, CredentialFile, CredentialStore, OAuthSession};
@@ -28,6 +35,14 @@ use crate::stdio;
 /// Maximum characters kept from a server-supplied client id when it is
 /// printed.
 const MAX_CLIENT_ID_CHARS: usize = 80;
+
+/// Most bytes read from a stdin that is not a terminal, so that piped junk
+/// cannot grow a line or repeat the hint without bound. A terminal needs no
+/// cap: it limits its own lines, and a wrong paste must not end pasting.
+const MAX_PIPED_PASTE_BYTES: u64 = 8 * 1024;
+
+/// How often the paste reader checks that it may still read.
+const PASTE_POLL: Duration = Duration::from_millis(200);
 
 /// What `otl auth login` was asked to do.
 #[derive(Debug, Clone)]
@@ -316,7 +331,22 @@ fn authorize(
         pkce.challenge(),
     )?;
     announce(&url, options.open_browser);
-    let code = acquired.server.wait_for_code(&state, options.timeout)?;
+    let finished = Arc::new(AtomicBool::new(false));
+    let limit = if std::io::stdin().is_terminal() {
+        u64::MAX
+    } else {
+        MAX_PIPED_PASTE_BYTES
+    };
+    let input = PasteInput {
+        finished: Arc::clone(&finished),
+    };
+    let code =
+        acquired
+            .server
+            .wait_for_code(&state, options.timeout, BufReader::new(input.take(limit)));
+    // What is typed from here on belongs to the shell.
+    finished.store(true, Ordering::SeqCst);
+    let code = code?;
     let tokens = oauth::exchange_code(
         http,
         &metadata.token_endpoint,
@@ -326,6 +356,47 @@ fn authorize(
         acquired.server.redirect_uri(),
     )?;
     Ok(tokens)
+}
+
+/// Stdin for the paste reader: read only when input is waiting, this process
+/// is in the terminal's foreground and the login still wants it.
+///
+/// The thread must never sit blocked in `read`. A background job that reads
+/// its terminal gets `SIGTTIN`, which stops the whole process, loopback
+/// listener included, and a blocked `read` meets that on Ctrl-Z then `bg`.
+struct PasteInput {
+    /// Set once the wait is over.
+    finished: Arc<AtomicBool>,
+}
+
+impl Read for PasteInput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let stdin = std::io::stdin();
+        let timeout = Timespec::try_from(PASTE_POLL).ok();
+        while !self.finished.load(Ordering::SeqCst) {
+            if in_background() {
+                std::thread::sleep(PASTE_POLL);
+                continue;
+            }
+            let mut waiting = [PollFd::new(&stdin, PollFlags::IN)];
+            if rustix::event::poll(&mut waiting, timeout.as_ref())? == 0 {
+                continue;
+            }
+            // Either may have changed during the poll.
+            if !in_background() && !self.finished.load(Ordering::SeqCst) {
+                // Unbuffered, so that `poll` sees everything still unread.
+                return Ok(rustix::io::read(&stdin, buffer)?);
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// Whether stdin is our terminal and another process group holds it. Anything
+/// else (a pipe, a file, `/dev/null`) is safe to read.
+fn in_background() -> bool {
+    rustix::termios::tcgetpgrp(std::io::stdin())
+        .is_ok_and(|foreground| foreground != rustix::process::getpgrp())
 }
 
 /// Tell the user what is happening. Diagnostics and prompts are stderr;
@@ -339,8 +410,9 @@ fn announce(url: &str, open_browser: bool) {
         }
     }
     stdio::write_diagnostic_line(&format!(
-        "If the browser does not open, visit this URL:\n\x20 {url}\nWaiting for \
-         the redirect..."
+        "If the browser does not open, visit this URL:\n\x20 {url}\nIf the \
+         browser is on another machine, paste the address of the page that \
+         fails to load here and press Enter.\nWaiting for the redirect..."
     ));
 }
 

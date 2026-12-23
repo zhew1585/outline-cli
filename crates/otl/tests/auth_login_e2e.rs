@@ -83,6 +83,108 @@ async fn login_registers_dynamically_and_stores_a_usable_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn login_completes_from_the_redirect_address_pasted_on_stdin() {
+    // The browser is on another machine: the loopback port is never hit,
+    // and the address it failed to load is pasted instead. Junk and a stale
+    // address from an earlier attempt come first and must not end the login.
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::process::Stdio;
+
+    let server = MockServer::start().await;
+    mount_full_instance(&server).await;
+    let base = server.uri();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+
+    let (code, stdout, stderr, state) = tokio::task::spawn_blocking(move || {
+        let mut child = otl(&path, &base)
+            .args(["auth", "login", "--no-browser", "--timeout", "20"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("otl auth login should start");
+        // One reader for all of stderr, so no buffered line is lost.
+        let mut reader = BufReader::new(child.stderr.take().unwrap());
+        let mut stderr = String::new();
+        while !stderr.contains("Waiting for the redirect") {
+            assert_ne!(reader.read_line(&mut stderr).unwrap(), 0, "{stderr}");
+        }
+        let url = stderr
+            .lines()
+            .find(|line| line.contains(AUTH_URL_MARKER))
+            .and_then(|line| Url::parse(line.trim()).ok())
+            .expect("an authorization URL");
+        let query = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+                .unwrap()
+        };
+        let (redirect_uri, state) = (query("redirect_uri"), query("state"));
+
+        let mut stdin = child.stdin.take().unwrap();
+        write!(
+            stdin,
+            "\nnot an address\n\
+             {redirect_uri}?code=stale-code-1&state=stale-state-1\n\
+             {redirect_uri}?code=auth-code-1&state={state}\n"
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+
+        let mut stdout = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        reader.read_to_string(&mut stderr).unwrap();
+        let status = child.wait().unwrap();
+        (status.code(), stdout, stderr, state)
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert_eq!(stored_session(dir.path()).access_token, "access-1");
+    assert!(stdout.contains("Alice Example"), "stdout: {stdout}");
+    assert!(
+        stderr.contains("paste the address"),
+        "the user is never told they can paste: {stderr}"
+    );
+    assert!(
+        stderr.contains("not the callback address"),
+        "junk got no hint: {stderr}"
+    );
+    assert!(
+        stderr.contains("another sign-in attempt"),
+        "the stale address got no hint: {stderr}"
+    );
+    // Only the authorization URL may carry the state; nothing pasted is
+    // echoed back.
+    let printed = format!("{stdout}{stderr}");
+    assert_eq!(printed.matches(state.as_str()).count(), 1, "{printed}");
+    for pasted in [
+        "auth-code-1",
+        "stale-code-1",
+        "stale-state-1",
+        "not an address",
+    ] {
+        assert!(!printed.contains(pasted), "{pasted} was echoed: {printed}");
+    }
+    let exchanged = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == "/oauth/token")
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(exchanged.len(), 1, "{exchanged:?}");
+    assert!(exchanged[0].contains("code=auth-code-1"), "{exchanged:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn login_creates_the_credential_file_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 
