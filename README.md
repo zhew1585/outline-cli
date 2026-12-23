@@ -25,6 +25,7 @@ curl --proto '=https' --tlsv1.2 -LsSf \
 ```
 
 The script detects your OS and CPU, unpacks `otl` into `~/.local/bin`, and adds that directory to `PATH` via your shell profiles unless it is already there.
+It needs `tar` and `xz`, which minimal container images may lack.
 No sudo, no package manager, nothing installed outside your home directory.
 Set `OUTLINE_CLI_INSTALL_DIR` to install elsewhere, or `OUTLINE_CLI_NO_MODIFY_PATH=1` to leave shell profiles alone.
 
