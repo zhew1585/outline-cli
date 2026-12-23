@@ -1,16 +1,6 @@
-//! What a REAL shell does with the generated script.
-//!
-//! Split from `completions.rs` by prerequisite, not by size. Everything here
-//! spawns an external shell, so it can only assert where that shell exists
-//! and works - and every one of these checks exists because a substring
-//! assertion could not see the defect:
-//!
-//! * five rounds of them missed the coverage notice pushing zsh's `#compdef`
-//!   tag off line 1, which is the only line `compinit` reads when scanning
-//!   `$fpath`, so the documented install produced a file zsh silently
-//!   declined to register;
-//! * a quoting bug in generated code is a syntax error at source time, which
-//!   only the shell's own parser can tell you about.
+//! What a real shell does with the generated script: defects such as a
+//! quoting bug or a misplaced `#compdef` tag that a substring check cannot
+//! see.
 //!
 //! Skipping where a shell is absent is allowed; skipping everywhere is not.
 //! See `at_least_one_posix_shell_checked_the_scripts`.
@@ -40,7 +30,6 @@ fn the_zsh_script_starts_with_the_compdef_tag() {
 
 #[test]
 fn every_script_keeps_its_shell_required_first_line() {
-    // Stated per shell so a future notice cannot quietly take the slot again.
     for (shell, required_prefix) in [
         ("zsh", Some("#compdef")),
         ("bash", None),
@@ -55,8 +44,7 @@ fn every_script_keeps_its_shell_required_first_line() {
                 first.starts_with(prefix),
                 "{shell}: first line must start with {prefix:?}, got {first:?}"
             ),
-            // The others carry the notice first; assert that too, so the
-            // notice cannot silently disappear from them either.
+            // The others carry the coverage notice first.
             None => assert!(
                 first.starts_with('#'),
                 "{shell}: expected the coverage notice first, got {first:?}"
@@ -72,9 +60,7 @@ fn bash_and_zsh_scripts_pass_their_own_syntax_check() {
             eprintln!("skipping {shell}: no working {shell} on this machine");
             continue;
         };
-        // Fed on stdin rather than as a path: `-n` reads the script from
-        // stdin when given no file, so there is no native path for a shell
-        // with different path conventions to fail to open.
+        // Fed on stdin, so no shell has to open a path in its own convention.
         let script = script_for(shell);
         let mut child = std::process::Command::new(&program)
             .arg("-n")
@@ -86,8 +72,7 @@ fn bash_and_zsh_scripts_pass_their_own_syntax_check() {
         std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
         drop(child.stdin.take());
         let output = child.wait_with_output().unwrap();
-        // Both streams: the failure that sent us here reported an empty
-        // stderr because the shell had written its complaint to stdout.
+        // Both streams: a shell may write its complaint to stdout.
         assert!(
             output.status.success(),
             "{shell} script fails {shell} -n (exit {:?})\nstderr: {}\nstdout: {}",
@@ -100,8 +85,7 @@ fn bash_and_zsh_scripts_pass_their_own_syntax_check() {
 
 #[test]
 fn zsh_registers_the_generated_completion() {
-    // The end-to-end check the substring tests could not make: install the
-    // script exactly as the README says and ask zsh whether it registered.
+    // Install the script as the README says and ask zsh whether it registered.
     let Some(zsh) = working_shell("zsh") else {
         eprintln!("skipping: no working zsh on this machine");
         return;
@@ -132,12 +116,7 @@ fn zsh_registers_the_generated_completion() {
 }
 
 /// Skipping is allowed where a POSIX shell is not part of the platform, but
-/// it must not become the normal outcome.
-///
-/// Without this, a CI image that stopped shipping bash would turn every
-/// check in this file into a no-op and nothing would say so - and these are
-/// what stand between a quoting bug in generated code and a completion
-/// script that breaks the user's shell.
+/// must not become the normal outcome, or every check here is a silent no-op.
 #[test]
 #[cfg(unix)]
 fn at_least_one_posix_shell_checked_the_scripts() {

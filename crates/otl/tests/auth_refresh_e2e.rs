@@ -40,8 +40,7 @@ async fn an_expired_access_token_is_renewed_before_the_request() {
 
     assert_eq!(code, Some(0), "stderr: {stderr}");
     assert!(stdout.contains("Renewed"), "stdout: {stdout}");
-    // The rotated tokens are persisted, and the spent refresh
-    // token is gone.
+    // The rotated tokens replace the spent ones.
     let session = stored_session(dir.path());
     assert_eq!(session.access_token, "access-new");
     assert_eq!(session.refresh_token.as_deref(), Some("refresh-new"));
@@ -61,11 +60,9 @@ async fn an_expired_access_token_is_renewed_before_the_request() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_processes_refresh_exactly_once() {
-    // The reason the lock exists: Outline rotates the refresh token on every
-    // use, so a second concurrent refresh would spend a token the first one
-    // already retired. `mount_refresh` asserts `.expect(1)` on the grant,
-    // and only one of the two processes may reach it - the other must wait,
-    // re-read the file, and use the winner's access token.
+    // Outline rotates the refresh token on every use, so only one process
+    // may spend it (`mount_refresh` expects one grant). The other waits and
+    // uses the winner's access token.
     let server = MockServer::start().await;
     mount_refresh(&server).await;
     let base = server.uri();
@@ -111,9 +108,8 @@ async fn concurrent_processes_refresh_exactly_once() {
 async fn losing_rotated_tokens_is_reported_instead_of_being_swallowed() {
     use std::os::unix::fs::PermissionsExt;
 
-    // The server has already retired the old refresh token by the time the
-    // write fails, so silence here would leave the user with a credential
-    // file that can never be refreshed again and no idea why.
+    // The server has already retired the old refresh token when the write
+    // fails, so the stored session can never be refreshed again.
     let server = MockServer::start().await;
     mount_refresh(&server).await;
     let base = server.uri();
@@ -125,7 +121,7 @@ async fn losing_rotated_tokens_is_reported_instead_of_being_swallowed() {
         move || {
             seed_session(&path, &base, Some(0));
             // Create the lock file while the directory is still writable, so
-            // the failure lands on the credential WRITE and not earlier.
+            // the failure lands on the credential write and not earlier.
             drop(otl::auth::lock::CredentialLock::acquire(&path).unwrap());
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
             let output = otl(&path, &base)
@@ -236,8 +232,7 @@ async fn an_invalid_refresh_token_asks_for_a_new_login_with_exit_code_4() {
         !stderr.contains("refresh-old"),
         "the refresh token was echoed back from the server error: {stderr}"
     );
-    // The dead session is left on disk untouched: the user re-logs in, and
-    // nothing was silently discarded.
+    // The dead session is left on disk untouched.
     assert_eq!(stored_session(dir.path()).access_token, "access-old");
 }
 
@@ -279,23 +274,21 @@ async fn a_redirecting_token_endpoint_never_forwards_the_refresh_token() {
     .unwrap();
 
     assert_ne!(code, Some(0), "the redirect was followed: {stderr}");
-    // The attacker's server saw nothing at all.
     let stolen = attacker.received_requests().await.unwrap_or_default();
     assert!(
         stolen.is_empty(),
         "the refresh token was forwarded to a redirect target: {} request(s)",
         stolen.len()
     );
-    // And the 3xx is surfaced as the unexpected status it is.
+    // The 3xx is surfaced as an unexpected status.
     assert!(stderr.contains("308"), "stderr: {stderr}");
     drop(server);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_redirecting_api_endpoint_never_forwards_the_bearer_token() {
-    // Same exposure on the ordinary request channel: reqwest only strips
-    // Authorization across a HOST change, so a same-host scheme downgrade
-    // would keep it - and bodies are never stripped.
+    // reqwest strips Authorization only across a host change, and never
+    // strips bodies.
     let attacker = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/steal"))

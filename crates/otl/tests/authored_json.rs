@@ -1,68 +1,28 @@
 //! Every `--json` surface either round-trips a server response or is
-//! scrubbed. Nothing gets to be a third thing by accident.
+//! scrubbed, and each renderer call site is registered here with its kind.
 //!
-//! # Why this file exists
-//!
-//! `crate::render` offers two JSON renderers, and the choice between them is
-//! a security decision:
-//!
-//! - [`render_json`] emits the value verbatim. That is the contract for a
-//!   SERVER RESPONSE: `otl api documents.info --json` has to round-trip
-//!   byte-for-byte or it cannot be diffed, replayed or verified. Changing a
-//!   byte would break the one promise that output makes.
+//! - `render_json` emits the value verbatim: the contract for a server
+//!   response, which must round-trip byte for byte.
 //! - `render_json_scrubbed` strips terminal-control and residual format
-//!   characters from every string. That is the rule for an object `otl`
-//!   AUTHORS - a doctor report, an `api describe` contract, an `auth info`
-//!   status. Nothing round-trips those, so the exemption's premise does not
-//!   hold, while the third-party text mixed into them is exactly the hazard
-//!   the scrubber exists for.
+//!   characters: the rule for an object `otl` authors, since it mixes in
+//!   third-party text.
 //!
-//! The distinction was not obvious, and the codebase got it wrong three
-//! separate times. The old exemption was written as "`--json` is exempt"
-//! while its own justification said "JSON is the payload the server sent" -
-//! a conclusion wider than its reason. Three authored surfaces each applied
-//! the wider form to themselves, and each was found by hand, one per review
-//! round: `doctor`'s report, `api describe`'s contract, and `auth info`'s
-//! status. Every fix was correct and none of them stopped the next one.
+//! A new call site fails until it is registered as one kind or the other,
+//! the same shape as `no_phone_home.rs` for `.send()`.
 //!
-//! So the point here is not to re-check those three. It is that a fourth
-//! authored surface written tomorrow - reaching for `render_json` because it
-//! is the obvious name - would pass every other gate in this repository. The
-//! registry below makes that impossible to do silently: a new call site
-//! fails until someone writes down which of the two kinds it is and why.
-//!
-//! # Why a registry rather than a ban
-//!
-//! `render_json` cannot simply be forbidden: four call sites need it, and
-//! need it for the reason it exists. What can be required is that each one
-//! is REVIEWED - named, counted, and justified in a place a reader will
-//! find. Same shape as `no_phone_home.rs`, which cannot ban `.send()`
-//! either and instead pins it to three declared channels.
-//!
-//! # What the residual set is, and why "JSON encoding makes it safe" is
-//! only half true
-//!
-//! `serde_json` escapes C0 control characters, so `\x1b` leaves as
-//! `` and cannot start an escape sequence. It does NOT escape the
-//! residual format characters - `U+200E`, `U+200F`, `U+061C`, `U+202E`,
-//! `U+206A`, `U+00AD` and friends - which travel through JSON verbatim and
-//! reorder or hide text the moment the value is printed. Any justification
-//! resting on "it is inside JSON" is therefore sound for the first class and
-//! unsound for the second. `EXEMPT` records where that argument is load
-//! bearing.
+//! `serde_json` escapes C0 controls but not residual format characters
+//! (`U+200E`, `U+200F`, `U+061C`, `U+202E`, `U+206A`, `U+00AD`, ...), so
+//! being inside JSON makes only the first class safe.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 
-/// A reviewed `render_json` call site.
+/// A reviewed renderer call site.
 ///
-/// `context` must name the CALL SITE, not the file: a file-wide exemption
-/// would let a later authored surface into the same file unnoticed, which is
-/// the whole failure mode this guard exists to prevent. `count` catches a
-/// second occurrence that happens to match the same context anyway, and
-/// fails when a site is removed too, so a stale entry cannot sit here
-/// looking like it constrains something.
+/// `context` names the call-site line, not the file, so a later surface in
+/// the same file is not covered. `count` must match exactly, so an added or
+/// removed call fails.
 struct Reviewed {
     /// Path relative to the workspace root.
     file: &'static str,
@@ -75,10 +35,6 @@ struct Reviewed {
 }
 
 /// The verbatim renderer's reviewed call sites.
-///
-/// Three of the four are the same case: the value handed to `render_json` is
-/// server rows or a server document, forwarded unchanged. The fourth is not,
-/// and says so.
 const EXEMPT: &[Reviewed] = &[
     Reviewed {
         file: "crates/otl/src/commands/collections.rs",
@@ -122,20 +78,11 @@ const EXEMPT: &[Reviewed] = &[
     },
 ];
 
-/// Call sites of [`render::render`], the THIRD door.
+/// Call sites of `render::render`, whose JSON branch is verbatim like
+/// `render_json` but invisible to that scan.
 ///
-/// Its JSON branch is `serde_json::to_string_pretty` - byte-for-byte
-/// verbatim, exactly like `render_json` - but it never names `render_json`,
-/// so the scans above cannot see it. That blind spot shipped: the MCP
-/// command surface routes every payload through one `output::emit` helper
-/// built on `render`, and an authored object (`otl fetch attachment`'s
-/// `{id, signedUrl}`, whose `id` is echoed from the command line) went out
-/// unscrubbed while this file claimed every `--json` surface was covered.
-///
-/// The fix is structural rather than per-command: `commands/output.rs` has
-/// one verbatim emitter and one scrubbing emitter, so each command names
-/// the kind of value it is printing, and only those two internal call sites
-/// need to be registered here.
+/// Commands print through `commands/output.rs`, which has one verbatim and
+/// one scrubbing emitter, so only its internal call sites are registered.
 const RENDER: &[Reviewed] = &[
     Reviewed {
         file: "crates/otl/src/commands/api/mod.rs",
@@ -168,10 +115,6 @@ const RENDER: &[Reviewed] = &[
 
 /// Call sites of the scrubbing renderer, so an authored surface cannot
 /// quietly stop scrubbing.
-///
-/// The guard would otherwise be one-sided: it notices a new `render_json`
-/// but not an existing `render_json_scrubbed` being downgraded. The first
-/// three entries here each cost a review round to find.
 const SCRUBBED: &[Reviewed] = &[
     Reviewed {
         file: "crates/otl/src/commands/auth/output.rs",
@@ -280,9 +223,6 @@ fn workspace_root() -> PathBuf {
 }
 
 /// Every `.rs` file under a crate's `src/`, which is what ships.
-///
-/// Tests are out of scope on purpose: a test that renders JSON is asserting
-/// about a renderer, not shipping an output surface.
 fn runtime_sources() -> Vec<PathBuf> {
     let mut found = Vec::new();
     for crate_dir in [
@@ -316,12 +256,8 @@ fn collect(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Count `render_json(` occurrences that are NOT `render_json_scrubbed(`.
-///
-/// The plain name is a prefix of the scrubbed one, so a substring search
-/// finds both. Matching on the trailing `(` separates them: a scrubbed call
-/// reads `render_json_scrubbed(`, whose character after `render_json` is
-/// `_`, not `(`.
+/// Count `render_json(` calls. The trailing `(` excludes
+/// `render_json_scrubbed(`, which shares the prefix.
 fn count_verbatim(line: &str) -> usize {
     line.match_indices("render_json")
         .filter(|(at, _)| line[at + "render_json".len()..].starts_with('('))
@@ -332,19 +268,12 @@ fn count_scrubbed(line: &str) -> usize {
     line.matches("render_json_scrubbed(").count()
 }
 
-/// Calls to `render` itself - the schema-aware renderer whose JSON branch
-/// is verbatim.
+/// Count calls to `render` itself, the schema-aware renderer whose JSON
+/// branch is verbatim.
 ///
-/// Matched by the BARE name, like the two scans above, and that is the
-/// point: the first version required the `render::` qualifier, so a module
-/// that wrote `use crate::render::render;` and then called `render(&value,
-/// mode, &[])` - which the compiler and this codebase's style both accept -
-/// was counted zero, and could have shipped an unregistered authored
-/// surface through the very door this scan was added to watch.
-///
-/// `render_json(` and `render_json_scrubbed(` do not contain `render(`, so
-/// they cannot be double-counted; `try_render_table(` does not either. The
-/// renderer's own definition is in `render.rs`, which [`check`] skips.
+/// Matched by the bare name, so a `use`-imported call is seen too.
+/// `render_json(`, `render_json_scrubbed(` and `try_render_table(` do not
+/// contain `render(`.
 fn count_render(line: &str) -> usize {
     line.match_indices("render(")
         // Only a whole word: `xrender(` is some other function.
@@ -358,9 +287,6 @@ fn count_render(line: &str) -> usize {
 }
 
 /// Lines of shipped code, with comments and `#[cfg(test)]` modules dropped.
-///
-/// A mention in a comment is not a call site, and this file's own prose
-/// names both renderers repeatedly.
 fn code_lines(source: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut in_test_module = false;
@@ -475,12 +401,8 @@ fn every_render_call_site_is_reviewed() {
     );
 }
 
-/// A registration has to name a call site, not a file.
-///
-/// Without this, `context: ""` - or any substring every line contains -
-/// would turn an entry into a file-wide hole, and the next authored surface
-/// in that file would inherit the exemption in silence. That is exactly how
-/// the three known cases happened, one review round apart.
+/// A registration names a call site, not a file: `context: ""` would cover
+/// every line in it.
 #[test]
 fn a_registration_names_a_call_site_not_a_whole_file() {
     for entry in EXEMPT.iter().chain(SCRUBBED).chain(RENDER) {
@@ -513,12 +435,8 @@ fn a_registration_names_a_call_site_not_a_whole_file() {
     }
 }
 
-/// The scan must actually be able to see a call, or every test above passes
-/// by finding nothing.
-///
-/// The specific way this could rot: `code_lines` drops comment lines, and a
-/// mistake there that dropped everything would leave the guard green and
-/// blind. So assert against a known call site in a real file.
+/// The scan sees a known call site, or every test above would pass by
+/// finding nothing.
 #[test]
 fn the_scan_finds_a_call_site_it_is_supposed_to_find() {
     let source =
@@ -551,11 +469,7 @@ fn the_render_scan_finds_a_call_site_it_is_supposed_to_find() {
     );
 }
 
-/// The `render` scan must see a call however it is spelled.
-///
-/// The qualifier-only version of `count_render` was blind to the
-/// `use`-imported form, which is the spelling a new module is most likely to
-/// reach for.
+/// The `render` scan sees a call however it is spelled.
 #[test]
 fn the_render_scan_sees_every_spelling_of_the_call() {
     for line in [
@@ -575,11 +489,8 @@ fn the_render_scan_sees_every_spelling_of_the_call() {
     }
 }
 
-/// `render_json_scrubbed` must not be counted as `render_json`.
-///
-/// The plain name is a prefix of the scrubbed one, so the obvious substring
-/// search conflates them - and would report three registered scrubbed calls
-/// as unregistered verbatim ones.
+/// `render_json_scrubbed` must not be counted as `render_json`, whose name
+/// is its prefix.
 #[test]
 fn the_scrubbed_renderer_is_not_mistaken_for_the_verbatim_one() {
     let scrubbed = "    render::render_json_scrubbed(&output.value)";

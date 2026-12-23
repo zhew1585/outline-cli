@@ -3,15 +3,8 @@
 //! The listing is purely local, so every case here runs without an instance
 //! URL, without a credential and without a network.
 //!
-//! # Why these assert JSON
-//!
-//! `assert_cmd` captures stdout through a pipe, so these runs are exactly
-//! the non-TTY state the CLI contract describes: `--json` is the default
-//! whenever stdout is not a terminal. This command used to print
-//! its terminal form there instead - including when `--json` was passed
-//! explicitly - which is the bug this file now pins shut. The terminal form
-//! is unit-tested in `commands::api::list`, because no integration test can
-//! give the child process a TTY.
+//! `assert_cmd` pipes stdout, so these runs see the non-TTY default, JSON.
+//! The terminal form is unit-tested in `commands::api::list`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,12 +15,8 @@ use serde_json::Value;
 mod common;
 use common::isolate;
 
-/// `otl` with every machine-dependent input shut off.
-///
-/// `common::isolate` covers the credential file, the user config file, the
-/// selected profile, the plaintext-key notice and the spec cache; this suite
-/// adds only the instance and credential variables it sets per test.
-/// These assertions are about the spec compiled into the binary.
+/// `otl` with every machine-dependent input shut off, using the spec compiled
+/// into the binary.
 fn otl() -> Command {
     let mut cmd = Command::cargo_bin("otl").unwrap();
     isolate(&mut cmd)
@@ -81,8 +70,8 @@ fn api_list_prints_one_object_per_spec_operation_without_config() {
     }
 }
 
-/// The whole point of the fix: the explicit flag and the pipe default agree,
-/// and neither of them prints the terminal form.
+/// The explicit flag and the pipe default agree, and neither prints the
+/// terminal form.
 #[test]
 fn the_explicit_json_flag_and_the_pipe_default_agree() {
     let default = otl().args(["api", "list"]).output().unwrap().stdout;
@@ -113,8 +102,7 @@ fn api_list_includes_known_operations_with_their_summary() {
 
 #[test]
 fn api_list_flags_operations_that_are_not_callable() {
-    // documents.import needs multipart/form-data: it is still listed, but
-    // flagged so nobody scripts against it expecting a JSON call.
+    // documents.import needs multipart/form-data: listed, but flagged.
     let rows = listing(&[]);
     let import = rows
         .iter()
@@ -122,7 +110,7 @@ fn api_list_flags_operations_that_are_not_callable() {
         .expect("documents.import missing from listing");
     assert_eq!(import["callable"], false, "{import}");
     assert_eq!(import["body_mode"], "unsupported", "{import}");
-    // Ordinary operations carry no flag.
+    // Ordinary operations are callable.
     let info = rows
         .iter()
         .find(|row| row["name"] == "documents.info")
