@@ -2,41 +2,24 @@
 #
 # Registered as a cargo-dist `local-artifacts-jobs` custom job, so on a
 # release tag it runs as `custom-release-guards` alongside the build matrix.
-# That registration is deliberate and load-bearing: dist's `host` job lists
-# `local-artifacts-jobs` in `needs` and requires skipped-or-success from
-# each, so a failure here skips `host`, which skips `announce` (which
-# requires host success) - and with `github-release = "announce"` the GitHub
-# Release is created in `announce`, so nothing is published.
+# `host` requires skipped-or-success from each such job, so a failure here
+# skips `host` and `announce`, where the GitHub Release is created. As a
+# `plan-jobs` or `host-jobs` job it could not stop a release;
+# dist-workspace.toml has the slot map, and scripts/check-release-gating.sh
+# asserts the chain.
 #
-# It must NOT be a `plan-jobs` job. A failing plan job leaves the build jobs
-# *skipped*, and `host` is guarded by
-# `always() && ... (result == 'skipped' || result == 'success')` - skipped
-# passes. `host-jobs` is wrong in a different way: `announce` ignores their
-# result, so they cannot stop a Release, while every publish job dist
-# generates lists them in `needs` without an `always()`, so they *can* skip a
-# publish - the worst of both. dist-workspace.toml carries the full slot map.
-# scripts/check-release-gating.sh asserts this chain so it cannot regress
-# silently.
+# The binary-size budget must fail the build job itself, so it lives in
+# .github/build-setup/release-build-setup.yml.
 #
-# The binary-size budget is not here: it must fail *the build job* itself,
-# see .github/build-setup/release-build-setup.yml.
+# Phone-home policy: only standard actions, pinned to full commit SHAs, plus
+# the cargo-dist installer, verified against a committed checksum first.
 #
-# Everything here is either impossible to check from the generated files
-# alone, or a property of them that `dist generate --check` does not cover.
-#
-# Phone-home policy: only standard actions, pinned to full commit
-# SHAs, plus the cargo-dist installer - which this job verifies against a
-# checksum committed in the repo before running it.
-#
-# NOTE on dtolnay/rust-toolchain: when pinned to a SHA the toolchain is no
-# longer carried by the ref, so `with: toolchain: stable` is mandatory.
+# dtolnay/rust-toolchain pinned to a SHA needs `with: toolchain: stable`.
 name: Release guards
 
 on:
-  # Called by the generated release workflow as a release gate. dist passes
-  # the plan manifest to `local-artifacts-jobs` jobs, so the input has to be
-  # declared even though nothing here reads it - GitHub rejects a call with
-  # an undeclared input.
+  # dist passes the plan manifest to `local-artifacts-jobs` jobs, and GitHub
+  # rejects a call with an undeclared input, so it is declared though unused.
   workflow_call:
     inputs:
       plan:
@@ -68,13 +51,10 @@ jobs:
       - name: verify and install cargo-dist
         shell: bash
         run: |
-          # The generated release workflow installs dist by piping a remote
-          # script into a shell with no integrity check, which dist offers
-          # no way to configure (axodotdev/cargo-dist#2420). This job
-          # verifies the exact bytes against scripts/cargo-dist-installers.sha256
-          # first and then runs the copy it verified - never a second
-          # download - so a swapped installer fails here and, because every
-          # release job needs this one, nothing is published.
+          # The generated workflow pipes the remote dist installer into a
+          # shell unverified (axodotdev/cargo-dist#2420). Verify the bytes
+          # against scripts/cargo-dist-installers.sha256, then run the
+          # verified copy, not a second download.
           set -euo pipefail
           INSTALLER_OUT_DIR="${RUNNER_TEMP}/dist-installer" \
             bash scripts/verify-cargo-dist-installer.sh
@@ -85,34 +65,22 @@ jobs:
 
       - name: generated files are in sync with the config
         # Fails if .github/workflows/release.yml was hand-edited or left
-        # stale after a config change. Fix by running `dist generate` and
+        # stale after a config change. Fix by running `dist generate`.
         run: dist generate --check
 
       - name: the release gates can actually stop a release
-        # Asserts the needs/if chain in the generated workflow: that a
-        # failure of this job blocks `host`, that a build-job failure does
-        # too, that the compile job still has a read-only token, and that
-        # the Release is created in `announce`. All of that is template
-        # behaviour `dist generate --check` would happily accept changing.
+        # Asserts the needs/if chain in the generated workflow, which
+        # `dist generate --check` does not cover.
         run: bash scripts/check-release-gating.sh
 
       - name: no updater artifact (no phone home)
         shell: bash
         run: |
-          # `install-updater = false` is load-bearing, not cosmetic: the
-          # updater axodotdev ships polls a release server behind the
-          # user's back. Assert no updater artifact is planned, so turning
-          # the option back on cannot pass review silently.
+          # `install-updater = false`: the axodotdev updater polls a release
+          # server. Assert no updater artifact is planned.
           #
-          # The three announcement fields are stripped first because they
-          # carry the CHANGELOG verbatim, and this promise is one a release
-          # note should be able to STATE. Grepping them too made the guard
-          # fail on the sentence documenting it - a false positive that
-          # would have been "fixed" by removing the sentence, i.e. by
-          # deleting the disclosure to satisfy the check on it. Everything
-          # dist generates about the artifacts themselves - names, kinds,
-          # descriptions, install hints - is still in scope, so an updater
-          # that is actually planned still fails here.
+          # The announcement fields carry the CHANGELOG verbatim, so they are
+          # stripped first to let a release note mention the updater policy.
           set -euo pipefail
           jq 'del(.announcement_title, .announcement_changelog, .announcement_github_body)' \
             dist-plan.json > plan-artifacts.json
@@ -132,11 +100,8 @@ jobs:
       - name: every shipped target and the shell installer are planned
         shell: bash
         run: |
-          # Guards the acceptance criteria themselves: a shell installer for
-          # every shipped triple. Since Homebrew was dropped this is
-          # the *only* install channel, so a dropped target or a dropped
-          # installer does not narrow the release, it breaks it. Assert the
-          # plan by name.
+          # The shell installer is the only install channel, so every
+          # shipped target and the installer must be in the plan.
           set -euo pipefail
           expected=(
             "outline-cli-installer.sh"
@@ -156,25 +121,19 @@ jobs:
           exit "${missing}"
 
       - name: every third-party action is pinned to a commit SHA
-        # The hand-written workflows pin SHAs by convention; the generated
-        # one only does because `[dist.github-action-commits]` tells it to,
-        # and a dist upgrade introducing a new action would silently
-        # reintroduce a movable tag. Assert the property rather than trust
-        # the config.
+        # The generated workflow is pinned only through
+        # `[dist.github-action-commits]`, and a dist upgrade could add an
+        # unpinned action.
         shell: bash
         run: bash scripts/check-action-pins.sh
 
       - name: no publish job holds credentials for another repository
         shell: bash
         run: |
-          # Replaces the old Homebrew tap-reachability preflight, which
-          # existed because the formula push checked out an external
-          # repository with a PAT. Nothing does that any more, and this step
-          # keeps it that way: a publish job is the one place in the generated
-          # workflow that receives a non-GITHUB_TOKEN secret and pushes
-          # outside this repo, so re-adding one must be a deliberate change
-          # that also updates the guards - not a side effect of running
-          # `dist init`.
+          # A publish job is the one place in the generated workflow that
+          # receives a non-GITHUB_TOKEN secret and pushes outside this repo.
+          # Re-adding one must be a deliberate change that also updates these
+          # guards, not a side effect of `dist init`.
           set -euo pipefail
           configured="$(sed -n 's/^publish-jobs *= *\(.*\)/\1/p' dist-workspace.toml)"
           # An explicit empty array is the same statement as omitting the key.
@@ -192,11 +151,8 @@ jobs:
       - name: the documented install path matches the config
         shell: bash
         run: |
-          # The shell installer is now the only install channel, and its
-          # destination is a promise README makes to the reader (plus a PATH
-          # note that only makes sense for that directory). dist has no way to
-          # keep the two in sync, so assert it here: changing `install-path`
-          # without touching README fails the release.
+          # README documents the shell installer's destination, and dist
+          # cannot keep the two in sync.
           set -euo pipefail
           configured="$(sed -n 's/^install-path *= *"\([^"]*\)".*/\1/p' dist-workspace.toml)"
           if [ -z "${configured}" ]; then

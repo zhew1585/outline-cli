@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 # Type-check and lint the workspace for Windows, from a Unix machine.
 #
-# Why this exists: `std::os::unix` does not exist on Windows, and neither
-# does `std::os::windows` here. Code (including test code) that reaches for
-# one without a `cfg` guard compiles perfectly on the machine it was written
-# on and takes the whole test harness down on the other platform. CI has a
-# windows-latest leg that catches it, but only after a push.
+# Catches `std::os::unix` or `std::os::windows` use without a `cfg` guard,
+# which compiles on the host and breaks the other platform.
 #
-# Why the dependency swap: reqwest's `rustls` feature pulls in aws-lc-sys,
-# whose build script needs `windows.h` and cannot cross-compile from macOS or
-# Linux. `rustls-no-provider` drops that C dependency, which is fine for a
-# type check and lint - no crypto is executed. It must NEVER be committed:
-# without a provider, reqwest panics at runtime for want of one. Hence the
-# trap below, which restores the manifest on every exit path including Ctrl-C.
+# reqwest's `rustls` feature pulls in aws-lc-sys, whose build script needs
+# `windows.h` and cannot cross-compile, so the check swaps in
+# `rustls-no-provider` (no crypto runs in a lint). That swap must never be
+# committed: reqwest panics at runtime without a provider. The trap restores
+# the manifest on every exit path, including Ctrl-C.
 set -euo pipefail
 
 TARGET="${1:-x86_64-pc-windows-msvc}"

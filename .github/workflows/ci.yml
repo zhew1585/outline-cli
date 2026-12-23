@@ -1,18 +1,14 @@
-# CI baseline on macOS and Linux: lint gates, a startup performance gate, a
+# CI on macOS and Linux: lint gates, a startup performance gate, a
 # runtime-YAML guard, a Windows-source lint, and a secrets-gated contract job.
 #
-# macOS and x86_64 Linux are the shipped platforms (dist-workspace.toml
-# `targets`), so every job that compiles or runs the crate does so for a
-# platform we actually ship. Windows is not shipped and gets no runner: a
-# red build could then come from a target nobody receives. Restoring it is
-# one matrix edit here plus a `targets` edit in dist-workspace.toml.
+# Jobs run only on the shipped platforms (dist-workspace.toml `targets`).
+# Restoring Windows is one matrix edit here plus a `targets` edit there.
 #
 # Phone-home policy: only standard actions (checkout, rust-toolchain,
-# rust-cache) - no telemetry or update-check actions. All third-party
-# actions are pinned to full commit SHAs (supply-chain hardening).
+# rust-cache), no telemetry or update-check actions. Third-party actions are
+# pinned to full commit SHAs.
 #
-# NOTE on dtolnay/rust-toolchain: when pinned to a SHA the toolchain is no
-# longer carried by the ref, so `with: toolchain: stable` is mandatory.
+# dtolnay/rust-toolchain pinned to a SHA needs `with: toolchain: stable`.
 name: CI
 
 on:
@@ -52,14 +48,8 @@ jobs:
         run: cargo test --workspace
 
   runtime-yaml-guard:
-    # Stays on ubuntu deliberately, and it is now correct there because the
-    # check names its targets instead of inheriting the runner's. The
-    # dependency graph IS platform-specific - measured on this workspace,
-    # a Linux host resolves linux-raw-sys, openssl-probe and
-    # rustls-native-certs that macOS does not, and misses core-foundation,
-    # errno and security-framework that macOS does. A host-resolved graph was
-    # therefore checking a set of crates we do not ship, and could have
-    # missed a YAML parser reachable only on macOS.
+    # The dependency graph is platform-specific, so the check names each
+    # shipped target instead of using the runner's.
     name: no runtime YAML/OpenAPI parser
     runs-on: ubuntu-latest
     steps:
@@ -71,16 +61,10 @@ jobs:
       - name: forbid YAML/OpenAPI crates in the runtime dependency graph
         shell: bash
         run: |
-          # SPEC constraint: the runtime never parses OpenAPI/YAML - build.rs
-          # compiles the vendored spec to a static IR table at build time.
-          # `-e normal` excludes dev- and build-dependencies, so this fails
-          # only when a YAML/OpenAPI parser leaks into the shipped binary.
-          # Fail-closed: a cargo tree failure aborts via set -e before grep.
-          #
-          # One graph per shipped triple, named explicitly: `cargo tree`
-          # resolves cfg(target_os) dependencies for whatever it is pointed
-          # at, and it needs no toolchain installed for a target, so this is
-          # both correct and cheap on any runner.
+          # SPEC: the runtime never parses OpenAPI/YAML; build.rs compiles the
+          # vendored spec at build time. `-e normal` excludes dev- and
+          # build-dependencies. `cargo tree --target` needs no toolchain
+          # installed for the target.
           set -euo pipefail
           failed=0
           for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl; do
@@ -95,11 +79,8 @@ jobs:
           echo "runtime dependency graph is clean for every shipped target"
 
   startup-bench:
-    # On every shipped platform, because the <10 ms budget is a promise about
-    # each of them. The Linux leg measures the host release build, which is
-    # glibc and dynamically linked, not the musl binary we ship; the two
-    # measured within 0.1 ms of each other (1.1 vs 1.0 ms), so the cheaper
-    # build stands in.
+    # On every shipped platform. The Linux leg measures the glibc host build,
+    # not the shipped musl binary; the two measured within 0.1 ms.
     name: startup time gate (release, ${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -120,8 +101,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes hyperfine
       - name: bench otl --help cold start
         env:
-          # Hard acceptance line (SPEC.md Constraints): mean < 10 ms.
-          # CI enforces the same threshold as the local default.
+          # SPEC.md acceptance line: mean < 10 ms.
           STARTUP_THRESHOLD_MS: "10"
         run: ./scripts/bench-startup.sh
       - name: startup guards against the release artifact
@@ -131,22 +111,15 @@ jobs:
         run: cargo test --release -p outline-cli --test startup_guard
 
   contract:
-    # Contract tests hit a real Outline workspace and only run when the
-    # OUTLINE_TEST_* secrets are configured (skipped otherwise, per project
-    # rule). No credentials are stored in the repository.
+    # Contract tests hit a real Outline workspace and run only when the
+    # OUTLINE_TEST_* secrets are configured.
     #
-    # Security boundary: this job runs ONLY on a push to a trusted branch.
-    # `pull_request` is excluded because same-repo PR code must not see
-    # secrets, and `workflow_dispatch` is excluded because anyone with write
-    # access can dispatch an arbitrary same-repo branch (checkout would take
-    # that ref and run branch-controlled code with the real credentials).
-    # Trust comes from the ref, never from actor permissions. Secrets are
-    # also exposed only to the two `run` steps below - never to third-party
-    # actions via job-level env.
+    # Security boundary: only a push to a trusted branch runs this job.
+    # Same-repo PR code must not see secrets, and `workflow_dispatch` would
+    # let anyone with write access run an arbitrary branch with them. Secrets
+    # reach only the two `run` steps, never third-party actions.
     #
-    # On macOS only: this job compiles the crate and runs the resulting
-    # binary against a live workspace, and one shipped platform is enough to
-    # exercise the workspace. The test matrix already keeps Linux building.
+    # macOS only: one shipped platform is enough to exercise the workspace.
     name: contract tests (real workspace)
     if: >-
       github.event_name == 'push' &&
@@ -182,18 +155,10 @@ jobs:
         run: cargo test -p outline-cli --test contract_smoke -- --ignored
 
   windows-source-lint:
-    # Windows is not shipped and not tested, but the `#[cfg(windows)]`
-    # branches and tests/portability.rs are deliberately KEPT so re-adding
-    # the platform is an edit rather than a rewrite. Retained code with
-    # nothing compiling it rots invisibly: macOS never even type-checks those
-    # branches, which is exactly how two `doc_lazy_continuation` violations
-    # reached the tree before - `cargo test` and `cargo fmt` cannot see them.
-    #
-    # So the cheapest possible check stays, and it runs here rather than
-    # being an opt-in local flag nobody remembers. `cargo clippy --target`
-    # only type-checks and lints; it never links, so no Windows runner and no
-    # MSVC toolchain are needed. Deleting this job means the retained Windows
-    # source is unverified, and "add it back later" becomes archaeology.
+    # Windows does not ship, but the `#[cfg(windows)]` branches and
+    # tests/portability.rs are kept, and nothing else compiles them.
+    # `cargo clippy --target` never links, so no Windows runner or MSVC
+    # toolchain is needed.
     name: windows source still lints (no windows runner)
     runs-on: macos-latest
     steps:
